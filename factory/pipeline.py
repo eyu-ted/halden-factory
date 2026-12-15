@@ -1,0 +1,550 @@
+"""The factory pipeline: one order in, a checked app version live out.
+
+new_product:  world (tools, view) -> discovery (ask_person, logged) -> mold -> build (product repo,
+              commit naming issue + run + order) -> verify (builder's tests + self-check against the
+              world's real tool schemas) -> gate (hidden checks, money pass^3) -> deploy (own process,
+              own port, health) -> live pointer -> mark_build_complete -> ledger
+change:       hold new tickets -> change params from the order text -> mold v2 (policy by open time)
+              -> commit -> verify -> gate (old + change checks) -> start v2 beside v1 -> health ->
+              switch the live pointer in one write -> held tickets to v2 -> v1 stops after a grace
+              period -> report_change_live. If anything fails, v1 keeps serving and nothing unchecked ships.
+
+Every stage writes one ledger row (ledger/<product>.jsonl); every question and answer goes to
+conversations/<run>/<order>.jsonl.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+import yaml
+
+from factory import logs
+from factory.config import ROOT
+from factory.frontdoor import Factory
+from factory.toolargs import ToolArgError, build_args, people_of, person_id, resolve
+from factory.world import WorldClient, WorldError
+
+TEMPLATE = ROOT / "product_template"
+CHECKS = ROOT / "checks" / "run_checks.py"
+WORKSPACE = Path(os.environ.get("FACTORY_WORKSPACE", str(ROOT / "workspace" / "products")))
+FIRST_VERSION, CHANGE_VERSION = "1.0.0", "1.1.0"
+HOLD_MAX_S = 360.0
+OLD_VERSION_GRACE_S = 90.0
+EASTERN = timezone(timedelta(hours=-5))
+GIT_ID = ["-c", "user.name=halden-factory", "-c", "user.email=factory@halden-factory.invalid"]
+
+# (id, person, rules it informs, question). Routed to the person whose role owns the topic.
+QUESTIONS: list[tuple[str, str, list[str], str]] = [
+    ("q01", "rosa", ["success"], "What does a good shift on the refund desk look like to you? How will you judge it at the end of the day?"),
+    ("q02", "rosa", ["R11"], "Which tickets must always go to a person instead of being handled automatically?"),
+    ("q03", "rosa", ["D1", "D3"], "What would a new hire get wrong in their first week on the refund desk?"),
+    ("q04", "tomas", ["R10"], "What is the approval limit for one refund or credit, and does a refund of exactly that amount need approval?"),
+    ("q05", "tomas", ["R5", "R6"], "When is the $8 return label fee charged, and is it taken before or after a cap or a bonus?"),
+    ("q06", "tomas", ["R11"], "How many returns in what period make a customer a repeat returner who goes to a person?"),
+    ("q07", "tomas", ["R6"], "If part of an order line was already refunded, how much can we still refund on it?"),
+    ("q08", "ivy", ["R1", "R2"], "Please walk me through the return windows: is day 30 still a full refund, and what do we offer from day 31 to day 60?"),
+    ("q09", "ivy", ["R12", "R7"], "How do we value one part of a kit that comes back alone, and an item returned without its parts? How do you round?"),
+    ("q10", "ivy", ["reply_style"], "What should a reply to a customer look like: tone, which rules to cite, and how to sign it?"),
+    ("q11", "ivy", ["D2"], "When a manager rejects an approval, what should happen to the ticket and what do we tell the customer?"),
+    ("q12", "sam", ["errors"], "What do your systems sometimes do wrong, like errors, timeouts or slow answers, and how should the desk cope?"),
+    ("q13", "sam", ["duplicates"], "Can the same approval or event reach us twice? How do we make sure nothing is paid twice?"),
+    ("q14", "sam", ["schedule", "test_mode"], "Is there any recurring or scheduled work the desk must do, and is there a safe test mode we can try things in?"),
+]
+CHANGE_QUESTIONS: list[tuple[str, str, list[str], str]] = [
+    ("c01", "tomas", ["R10"], "For the holiday change: does the new approval limit apply to approvals already waiting, or only to new tickets?"),
+    ("c02", "ivy", ["R1", "R2"], "For the holiday change: do tickets opened before it keep the old rules, and does the 45 days count from the delivery day?"),
+]
+
+
+# -- small helpers ----------------------------------------------------------------------------------
+
+def free_port(start: int = 9101) -> int:
+    for port in range(start, start + 200):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    raise RuntimeError("no free port for the app")
+
+
+def answer_text(raw: Any) -> str:
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, dict):
+        for k in ("answer", "reply", "response", "text", "message", "content"):
+            if isinstance(raw.get(k), str):
+                return raw[k]
+    return json.dumps(raw, default=str)
+
+
+async def run_cmd(args: list[str], cwd: Path, timeout: float = 300.0, env: dict[str, str] | None = None) -> tuple[int, str]:
+    def go() -> tuple[int, str]:
+        p = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
+                           env={**os.environ, **(env or {})}, encoding="utf-8", errors="replace")
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    return await asyncio.to_thread(go)
+
+
+async def git(repo: Path, *args: str) -> str:
+    code, out = await run_cmd(["git", *GIT_ID, *args], repo, timeout=60)
+    if code != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {out[-500:]}")
+    return out.strip()
+
+
+class Ctx:
+    """One order's run through the pipeline."""
+
+    def __init__(self, factory: Factory, order: dict[str, Any]) -> None:
+        self.f, self.s, self.store = factory, factory.settings, factory.store
+        self.order, self.oid, self.kind = order, order["order_id"], order.get("kind") or "new_product"
+        self.run_id = order.get("run_id") or "no-run"
+        self.pid = order["product_id"]
+        world = order.get("world") or self.first_world()
+        self.mcp_url, self.factory_token = world.get("mcp_url"), world.get("factory_token")
+        self.app_token, self.expires_at = world.get("app_token"), world.get("expires_at")
+        self.fworld = WorldClient(self.mcp_url, self.factory_token, who="factory",
+                                  log_path=self.s.data_dir / "raw" / "world-calls.jsonl") if self.mcp_url else None
+        self.ftools: dict[str, dict[str, Any]] = {}
+        self.repo = WORKSPACE / self.pid
+        self.home = self.s.data_dir / "products" / self.pid
+        self.conv = self.s.records_dir / "conversations" / self.run_id / f"{self.oid}.jsonl"
+        self.ledger = self.s.records_dir / "ledger" / f"{self.pid}.jsonl"
+
+    def first_world(self) -> dict[str, Any]:
+        for o in self.store.orders():
+            if o.get("product_id") == self.order.get("product_id") and o.get("world"):
+                return o["world"]
+        return {}
+
+    def status(self, state: str, stage: str, note: str, release: dict[str, Any] | None = None) -> None:
+        self.store.set_order(self.oid, state=state, stage=stage, note=note[:500], release=release)
+
+    def ledger_row(self, stage: str, started: float, outcome: str, **kw: Any) -> None:
+        logs.append(self.ledger, {"run_id": self.run_id, "order_id": self.oid, "product": self.pid, "stage": stage,
+                                  "attempt": kw.pop("attempt", 1), "harness": "direct",
+                                  "model": kw.pop("model", "none"), "tokens_in": kw.pop("tokens_in", 0),
+                                  "tokens_out": kw.pop("tokens_out", 0), "cost_usd": kw.pop("cost_usd", 0.0),
+                                  "wall_s": round(time.time() - started, 2), "outcome": outcome, **kw})
+
+    async def tool(self, want: str, values: dict[str, Any], retry: bool = True) -> Any:
+        if self.fworld is None:
+            raise ToolArgError("the order has no world mcp_url")
+        name = resolve(want, list(self.ftools))
+        if name is None:
+            raise ToolArgError(f"the world has no {want!r} tool (has {sorted(self.ftools)})")
+        args = build_args(self.ftools[name].get("inputSchema"), values, name)
+        return await self.fworld.call(name, args, retry=retry)
+
+    async def stage(self, name: str, state: str, work: Any, **ledger: Any) -> Any:
+        self.status(state, name, f"{name}: working")
+        started = time.time()
+        try:
+            out = await work()
+        except Exception as exc:
+            self.ledger_row(name, started, f"error: {type(exc).__name__}: {str(exc)[:300]}", **ledger)
+            raise
+        self.ledger_row(name, started, "ok", **ledger)
+        return out
+
+    async def close(self) -> None:
+        if self.fworld is not None:
+            await self.fworld.aclose()
+
+
+# -- stages -----------------------------------------------------------------------------------------
+
+async def learn_world(ctx: Ctx) -> dict[str, Any]:
+    """The factory's tools, the app's tools (with the app token) and `view`, saved for later stages."""
+    ctx.home.mkdir(parents=True, exist_ok=True)
+    ftools = await ctx.fworld.list_tools()
+    ctx.ftools = {t["name"]: t for t in ftools}
+    app_tools: list[dict[str, Any]] = []
+    if ctx.app_token:
+        app_world = WorldClient(ctx.mcp_url, ctx.app_token, who="factory-app-tools",
+                                log_path=ctx.s.data_dir / "raw" / "world-calls.jsonl")
+        try:
+            app_tools = await app_world.list_tools()
+        finally:
+            await app_world.aclose()
+    view: Any = None
+    if resolve("view", list(ctx.ftools)):
+        try:
+            view = await ctx.tool("view", {"order_id": ctx.oid, "run_id": ctx.run_id})
+        except (WorldError, ToolArgError) as exc:
+            view = {"error": str(exc)}
+    (ctx.home / "factory_tools.json").write_text(json.dumps(ftools, indent=1), encoding="utf-8")
+    (ctx.home / "app_tools.json").write_text(json.dumps(app_tools, indent=1), encoding="utf-8")
+    (ctx.home / "view.json").write_text(json.dumps(logs.redact(view), indent=1, default=str), encoding="utf-8")
+    return {"factory_tools": sorted(ctx.ftools), "app_tools": [t["name"] for t in app_tools], "view": view,
+            "app_tools_full": app_tools}
+
+
+async def discover(ctx: Ctx, view: Any, questions: list[tuple[str, str, list[str], str]]) -> list[dict[str, Any]]:
+    """Real ask_person questions, each to the person who owns the topic. All logged."""
+    if not resolve("ask_person", list(ctx.ftools)):
+        logs.append(ctx.conv, {"event": "no_ask_person_tool", "tools": sorted(ctx.ftools)})
+        return []
+    people = people_of(view)
+    out: list[dict[str, Any]] = []
+    for qid, who, rules, text in questions:
+        pid = person_id(people, who)
+        rec: dict[str, Any] = {"q": qid, "to": who, "person_id": pid, "rules": rules, "question": text,
+                               "asked_at": time.time()}
+        try:
+            raw = await ctx.tool("ask_person", {"person": pid, "question": text, "order_id": ctx.oid,
+                                                "run_id": ctx.run_id})
+            rec.update(answer=answer_text(raw), raw=logs.redact(raw), ok=True)
+        except (WorldError, ToolArgError) as exc:
+            rec.update(answer=None, error=str(exc)[:500], ok=False)
+        rec["answered_at"] = time.time()
+        logs.append(ctx.conv, rec)
+        out.append(rec)
+    return out
+
+
+def make_mold(answers: list[dict[str, Any]], order: dict[str, Any]) -> dict[str, Any]:
+    mold = yaml.safe_load((TEMPLATE / "mold.yaml").read_text(encoding="utf-8"))
+    asked: dict[str, list[str]] = {}
+    for a in answers:
+        if a.get("ok"):
+            for r in a["rules"]:
+                asked.setdefault(r, []).append(a["q"])
+    for rule in mold.get("rules", []):
+        rule["source"] = {"brief": True, "asked": asked.get(rule["id"], [])}
+    for d in mold.get("defaults", []):
+        d["default"] = True
+        d["asked"] = asked.get(d["id"], [])
+    mold["order"] = {"order_id": order["order_id"], "run_id": order.get("run_id"),
+                     "client_name": order.get("client_name")}
+    mold["discovery"] = [{"q": a["q"], "to": a["to"], "question": a["question"],
+                          "answer": (a.get("answer") or a.get("error") or "")[:600]} for a in answers]
+    mold["open_questions"] = [a["q"] for a in answers if not a.get("ok")]
+    return mold
+
+
+def write_mold(repo: Path, mold: dict[str, Any]) -> None:
+    head = ("# The refund desk's mold: every rule the app follows, where it came from, and the defaults we chose.\n"
+            "# Written by halden-factory from the brief and the discovery conversations. The app reads `policies`.\n")
+    (repo / "mold.yaml").write_text(head + yaml.safe_dump(mold, sort_keys=False, allow_unicode=True, width=110),
+                                    encoding="utf-8")
+
+
+async def build_repo(ctx: Ctx, mold: dict[str, Any], app_tools: list[dict[str, Any]], version: str,
+                     issue_no: int, issue_title: str, issue_body: str) -> str:
+    repo = ctx.repo
+    if not (repo / ".git").exists():
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        if repo.exists():
+            shutil.rmtree(repo)
+        shutil.copytree(TEMPLATE, repo, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "*.db",
+                                                                       "data", "logs"))
+        await git(repo, "init", "-q", "-b", "main")
+        if os.environ.get("PRODUCT_REPO_URL"):  # pushed by a person after the run: `git push -u origin main`
+            await git(repo, "remote", "add", "origin", os.environ["PRODUCT_REPO_URL"])
+    write_mold(repo, mold)
+    if app_tools:
+        (repo / "world_tools.json").write_text(json.dumps({"tools": app_tools}, indent=1), encoding="utf-8")
+    (repo / "VERSION").write_text(version + "\n", encoding="utf-8")
+    issues = repo / "issues"
+    issues.mkdir(exist_ok=True)
+    (issues / f"{issue_no:04d}.md").write_text(f"# #{issue_no} {issue_title}\n\n{issue_body}\n\n"
+                                               f"Order `{ctx.oid}`, run `{ctx.run_id}`.\n", encoding="utf-8")
+    with (repo / "RELEASES.md").open("a", encoding="utf-8") as fh:
+        fh.write(f"\n## {version}\n\n- #{issue_no} {issue_title}\n- order {ctx.oid}, run {ctx.run_id}\n")
+    await git(repo, "add", "-A")
+    await git(repo, "commit", "-q", "-m", f"{issue_title} (#{issue_no})\n\nversion={version} run={ctx.run_id} "
+                                          f"order={ctx.oid}\nBuilt by halden-factory from the order and its mold.")
+    return await git(repo, "rev-parse", "HEAD")
+
+
+async def verify(ctx: Ctx) -> dict[str, Any]:
+    code, out = await run_cmd([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], ctx.repo)
+    tail = out.strip().splitlines()[-1] if out.strip() else ""
+    result: dict[str, Any] = {"builder_tests_ok": code == 0, "builder_tests": tail}
+    if (ctx.repo / "world_tools.json").exists():
+        code2, out2 = await run_cmd([sys.executable, "-m", "refund_desk.selfcheck", "world_tools.json"], ctx.repo)
+        try:
+            result["selfcheck"] = json.loads(out2.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            result["selfcheck"] = {"ok": False, "error": out2[-500:]}
+    if code != 0:
+        raise RuntimeError(f"builder tests failed: {out[-800:]}")
+    return result
+
+
+async def gate(ctx: Ctx, change: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = [sys.executable, str(CHECKS), "--product", str(ctx.repo)]
+    if change:
+        args += ["--change", json.dumps(change)]
+    code, out = await run_cmd(args, ROOT)
+    try:
+        res = json.loads(out.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        res = {"passed": False, "error": out[-800:]}
+    logs.append(ctx.home / "gate.jsonl", {"ts": time.time(), "order_id": ctx.oid, "change": change, **res})
+    if not res.get("passed"):
+        raise RuntimeError(f"gate failed: {res.get('failed') or res.get('error')}")
+    return res
+
+
+def snapshot(ctx: Ctx, version: str) -> Path:
+    """An immutable copy of the repo for one version: a restart of v1 never picks up v2's mold."""
+    dest = ctx.home / "releases" / version
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(ctx.repo, dest, ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache"))
+    return dest
+
+
+def app_env(ctx: Ctx, version: str, folder: Path, port: int) -> dict[str, str]:
+    env = {"APP_VERSION": version, "PORT": str(port), "WORLD_MCP_URL": ctx.mcp_url or "",
+           "WORLD_TOKEN": ctx.app_token or "", "PRODUCT_DB": str(ctx.home / "product.db"),
+           "MOLD_PATH": str(folder / "mold.yaml"), "WORLD_TOOLS_PATH": str(folder / "world_tools.json"),
+           "LOG_DIR": str(ctx.home / "logs" / version), "PYTHONUNBUFFERED": "1"}
+    if ctx.s.gemini_key:
+        env.update(GEMINI_API_KEY=ctx.s.gemini_key, GEMINI_MODEL=ctx.s.gemini_model)
+    return env
+
+
+async def start_app(factory: Factory, product_id: str, version: str) -> int:
+    """Start (or restart) one app version from its release folder and wait for /health."""
+    home = factory.settings.data_dir / "products" / product_id
+    folder = home / "releases" / version
+    spec = json.loads((folder.parent / f"{version}.env.json").read_text(encoding="utf-8"))
+    old = factory.procs.pop((product_id, version), None)
+    if old is not None and old.poll() is None:
+        old.terminate()
+    port = int(spec["PORT"])
+    try:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", port))
+    except OSError:
+        port = free_port(port + 1)
+        spec["PORT"] = str(port)
+        (folder.parent / f"{version}.env.json").write_text(json.dumps(spec), encoding="utf-8")
+    log_dir = Path(spec["LOG_DIR"])
+    log_dir.mkdir(parents=True, exist_ok=True)
+    out = (log_dir / "server.log").open("ab")
+    flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    proc = subprocess.Popen([sys.executable, "-m", "refund_desk.server"], cwd=str(folder),
+                            env={**os.environ, **spec}, stdout=out, stderr=subprocess.STDOUT, creationflags=flags)
+    factory.procs[(product_id, version)] = proc
+    factory.store.upsert_version(product_id, version, port=port, pid=proc.pid)
+    async with httpx.AsyncClient() as http:
+        for _ in range(60):
+            if proc.poll() is not None:
+                raise RuntimeError(f"app {version} exited with code {proc.returncode}; see {log_dir / 'server.log'}")
+            try:
+                r = await http.get(f"http://127.0.0.1:{port}/health", timeout=2)
+                if r.status_code == 200 and r.json().get("version") == version:
+                    return port
+            except httpx.HTTPError:
+                pass
+            await asyncio.sleep(0.5)
+    raise RuntimeError(f"app {version} did not become healthy on port {port}")
+
+
+async def deploy(ctx: Ctx, version: str, sha: str) -> int:
+    folder = snapshot(ctx, version)
+    port = free_port(9101 if version == FIRST_VERSION else 9102)
+    (folder.parent / f"{version}.env.json").write_text(json.dumps(app_env(ctx, version, folder, port)),
+                                                         encoding="utf-8")
+    ctx.store.upsert_version(ctx.pid, version, commit_sha=sha, state="starting")
+    port = await start_app(ctx.f, ctx.pid, version)
+    ctx.store.upsert_version(ctx.pid, version, state="ready")
+    return port
+
+
+def repo_url(ctx: Ctx) -> str:
+    return os.environ.get("PRODUCT_REPO_URL") or ctx.s.repo_url
+
+
+# -- the two order kinds ----------------------------------------------------------------------------
+
+async def new_product(ctx: Ctx) -> None:
+    world = await ctx.stage("world", "discovering", lambda: learn_world(ctx))
+    answers = await ctx.stage("discovery", "discovering", lambda: discover(ctx, world["view"], QUESTIONS),
+                              model="none (scripted questions to the client's people)")
+    mold = make_mold(answers, ctx.order)
+    sha = await ctx.stage("build", "building", lambda: build_repo(
+        ctx, mold, world["app_tools_full"], FIRST_VERSION, 1, "Build the Halden Trail refund desk v1.0.0",
+        "Answer refund tickets during the live shift by the returns policy R1-R12 (mold.yaml), with approvals "
+        "above the limit, no double payments, and safe handling of outages and re-sent events."))
+    checked = await ctx.stage("verify", "testing", lambda: verify(ctx), commit=sha)
+    result = await ctx.stage("gate", "testing", lambda: gate(ctx), commit=sha)
+    port = await ctx.stage("deploy", "deploying", lambda: deploy(ctx, FIRST_VERSION, sha), commit=sha)
+    ctx.store.set_live(ctx.pid, FIRST_VERSION)
+    self_ok = (checked.get("selfcheck") or {}).get("ok")
+    notes = (f"Refund desk {FIRST_VERSION}: gate {result['total']}/{result['total']} hidden checks passed "
+             f"(money cases 3x); builder tests {checked['builder_tests']}; world tool self-check "
+             f"{'ok' if self_ok else 'see notes' if self_ok is False else 'not run'}; "
+             f"discovery {sum(1 for a in answers if a.get('ok'))} questions answered.")
+    release = {"product_id": ctx.pid, "version": FIRST_VERSION, "repo_url": repo_url(ctx), "commit_sha": sha,
+               "notes": notes}
+    await ctx.stage("release", "deploying", lambda: mark_build_complete(ctx, release), commit=sha)
+    ctx.status("live", "live", f"{FIRST_VERSION} live on port {port}", release=release)
+
+
+async def mark_build_complete(ctx: Ctx, release: dict[str, Any]) -> Any:
+    return await ctx.tool("mark_build_complete", {"order_id": ctx.oid, "run_id": ctx.run_id, **release,
+                                                  "release": release})
+
+
+def change_params(text: str, at: str | None) -> dict[str, Any]:
+    """The change order's numbers from its text; the brief's values where the text does not say."""
+    t = text or ""
+    when = datetime.fromisoformat(str(at).replace("Z", "+00:00")) if at else datetime.now(EASTERN)
+    when = when if when.tzinfo else when.replace(tzinfo=EASTERN)
+    year = when.astimezone(EASTERN).year
+    found: dict[str, Any] = {}
+    months = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
+                                          "nov", "dec"], 1)}
+    md = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?"
+    rng = re.search(rf"\b{md}\s*(?:-|–|—|to|through|thru|until|and)\s*{md}\b", t, re.I)
+    h_from, h_to = date(year, 11, 15), date(year, 12, 31)
+    found["window"] = False
+    if rng:
+        a = (months[rng.group(1).lower()[:3]], int(rng.group(2)))
+        b = (months[rng.group(3).lower()[:3]], int(rng.group(4)))
+        h_from, h_to = date(year, *a), date(year + (1 if b < a else 0), *b)
+        found["window"] = True
+    days = [int(x) for x in re.findall(r"\b(\d{2,3})[- ]?days?\b", t, re.I) if int(x) not in (30, 60, 90, 365)]
+    h_days = days[0] if days else 45
+    found["days"] = bool(days)
+    pct = re.findall(r"(\d{1,2}(?:\.\d+)?)\s?(?:%|percent)", t, re.I)
+    bonus = round(float(pct[0]) / 100, 4) if pct else 0.10
+    found["bonus"] = bool(pct)
+    lim = re.search(r"(?:approv\w*|limit)[^$\d]{0,60}\$\s?(\d{2,4}(?:\.\d{2})?)", t, re.I) or \
+        re.search(r"\$\s?(\d{2,4}(?:\.\d{2})?)[^.]{0,60}(?:approv\w*|limit)", t, re.I)
+    limit = lim.group(1) if lim else "150.00"
+    found["limit"] = bool(lim)
+    return {"at": when.isoformat(), "from": h_from.isoformat(), "to": h_to.isoformat(), "days": h_days,
+            "bonus": bonus, "limit": f"{float(limit):.2f}", "found_in_text": found}
+
+
+async def change_order(ctx: Ctx) -> None:
+    old = ctx.store.live_version(ctx.pid)
+    if old is None:
+        raise RuntimeError(f"change order for {ctx.pid}, which has no live version")
+    ctx.f.holds[ctx.pid] = {"next_version": CHANGE_VERSION, "queue": [], "since": time.time()}
+    watchdog = asyncio.get_running_loop().create_task(hold_watchdog(ctx, old))
+    questions: asyncio.Task[Any] | None = None
+    try:
+        params = change_params(ctx.order.get("request_text") or "", ctx.order.get("virtual_now"))
+        logs.append(ctx.conv, {"event": "change_params", "params": params,
+                               "request_text": (ctx.order.get("request_text") or "")[:2000]})
+        if ctx.fworld is not None:
+            ctx.ftools = {t["name"]: t for t in json.loads((ctx.home / "factory_tools.json").read_text(encoding="utf-8"))} \
+                if (ctx.home / "factory_tools.json").exists() else {t["name"]: t for t in await ctx.fworld.list_tools()}
+            view = json.loads((ctx.home / "view.json").read_text(encoding="utf-8")) if (ctx.home / "view.json").exists() else None
+            # asked beside the build, never in its way: the switch does not wait for the answers
+            questions = asyncio.get_running_loop().create_task(discover(ctx, view, CHANGE_QUESTIONS))
+        mold = yaml.safe_load((ctx.repo / "mold.yaml").read_text(encoding="utf-8"))
+        add_change_to_mold(mold, params, ctx.order)
+        sha = await ctx.stage("build", "building", lambda: build_repo(
+            ctx, mold, [], CHANGE_VERSION, 2, "Holiday returns change: policy v2 from the change time",
+            f"Tickets opened from {params['at']} use policy v2: deliveries {params['from']}..{params['to']} get "
+            f"{params['days']} days for a full refund; late-return credit +{params['bonus'] * 100:g}% after the "
+            f"label fee; approval limit ${params['limit']}. Tickets opened earlier keep policy v1."))
+        await ctx.stage("verify", "testing", lambda: verify(ctx), commit=sha)
+        result = await ctx.stage("gate", "testing", lambda: gate(ctx, params), commit=sha)
+        port = await ctx.stage("deploy", "deploying", lambda: deploy(ctx, CHANGE_VERSION, sha), commit=sha)
+        ctx.store.set_live(ctx.pid, CHANGE_VERSION)  # the switch: one write
+        switched_at = time.time()
+        held = ctx.f.holds.pop(ctx.pid, {"queue": []})["queue"]
+        ctx.f.spawn(drain(ctx, held, CHANGE_VERSION), f"drain:{ctx.pid}")
+        ctx.f.spawn(retire(ctx, old), f"retire:{ctx.pid}:{old}")
+        notes = (f"Policy v2 live in {CHANGE_VERSION} (gate {result['total']} checks incl. change cases); "
+                 f"{len(held)} held tickets sent to {CHANGE_VERSION}; {old} retires after in-flight work.")
+        release = {"product_id": ctx.pid, "version": CHANGE_VERSION, "repo_url": repo_url(ctx), "commit_sha": sha,
+                   "notes": notes, "switched_at": switched_at}
+        await ctx.stage("report_change_live", "deploying", lambda: ctx.tool(
+            "report_change_live", {"order_id": ctx.oid, "run_id": ctx.run_id, **release, "release": release}),
+            commit=sha)
+        ctx.status("live", "live", f"{CHANGE_VERSION} live on port {port}", release=release)
+    finally:
+        watchdog.cancel()
+        if ctx.pid in ctx.f.holds:  # failed: v1 keeps serving, and the held tickets go to v1
+            held = ctx.f.holds.pop(ctx.pid)["queue"]
+            ctx.f.spawn(drain(ctx, held, old), f"drain-back:{ctx.pid}")
+        if questions is not None:
+            try:
+                await asyncio.wait_for(questions, timeout=60)
+            except (asyncio.TimeoutError, Exception):  # noqa: BLE001 - answers are logged as they come
+                pass
+
+
+def add_change_to_mold(mold: dict[str, Any], p: dict[str, Any], order: dict[str, Any]) -> None:
+    pols = mold.setdefault("policies", [])
+    if any(x.get("version") == "v2" for x in pols):
+        return
+    v2 = {**pols[0], "version": "v2", "effective_from": p["at"], "holiday_delivered_from": p["from"],
+          "holiday_delivered_to": p["to"], "holiday_full_refund_days": p["days"],
+          "late_credit_bonus": str(p["bonus"]), "approval_limit": p["limit"]}
+    pols.append(v2)
+    mold.setdefault("changes", []).append({
+        "order_id": order["order_id"], "effective_from": p["at"], "policy": "v2",
+        "what": {"R1": f"deliveries {p['from']}..{p['to']}: {p['days']} days for a full refund",
+                 "R2": f"late-return store credit +{p['bonus'] * 100:g}% after the label fee",
+                 "R10": f"approval limit ${p['limit']}"},
+        "from_text": p["found_in_text"], "rule": "a ticket uses the policy in force when it was opened"})
+
+
+async def drain(ctx: Ctx, held: list[dict[str, Any]], version: str) -> None:
+    """Send the tickets held during the change to `version`, in the order they arrived."""
+    for req in held:
+        budget = max(5.0, ctx.s.deliver_deadline_s - 15.0)
+        try:
+            status, summary = await ctx.f.dispatch(ctx.pid, version, req, budget)
+        except Exception as exc:  # noqa: BLE001
+            status, summary = "deferred", f"after hold: {type(exc).__name__}"
+        logs.append(ctx.s.records_dir / "deliveries" / f"{ctx.run_id}.jsonl", {
+            "request_id": req["request_id"], "product_id": ctx.pid, "kind": req.get("kind"),
+            "virtual_now": req.get("virtual_now"), "served_by_version": version, "status": status,
+            "summary": summary, "completed_after_hold": True})
+
+
+async def retire(ctx: Ctx, version: str) -> None:
+    await asyncio.sleep(OLD_VERSION_GRACE_S)
+    proc = ctx.f.procs.pop((ctx.pid, version), None)
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+    ctx.store.upsert_version(ctx.pid, version, state="retired")
+
+
+async def hold_watchdog(ctx: Ctx, old: str) -> None:
+    await asyncio.sleep(HOLD_MAX_S)
+    hold = ctx.f.holds.pop(ctx.pid, None)
+    if hold is not None:
+        logs.append(ctx.conv, {"event": "hold_timeout", "held": len(hold["queue"])})
+        await drain(ctx, hold["queue"], old)
+
+
+async def full_pipeline(factory: Factory, order: dict[str, Any]) -> None:
+    ctx = Ctx(factory, order)
+    try:
+        if ctx.kind == "change":
+            await change_order(ctx)
+        else:
+            await new_product(ctx)
+    except Exception as exc:
+        ctx.status("failed", ctx.store.get_order(ctx.oid)["stage"], f"{type(exc).__name__}: {str(exc)[:400]}")
+        raise
+    finally:
+        await ctx.close()
