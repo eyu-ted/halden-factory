@@ -1,0 +1,38 @@
+# The refund desk's mold: every rule the app follows, where it came from, and the defaults we chose.
+# The factory writes this file from the discovery conversations; the app reads `policies` from it.
+# A change order adds a policy with an effective_from time; tickets keep the policy in force when opened.
+product: halden-trail-refund-desk
+client: Halden Trail
+timezone: "US Eastern (December: UTC-5)"
+policies:
+  - version: v1
+    effective_from: null
+    full_refund_days: 30
+    late_return_last_day: 60
+    defect_cover_days: 365
+    label_fee: "8.00"
+    approval_limit: "250.00"
+    incomplete_deduction: "0.15"
+    repeat_returns_limit: 3
+    repeat_returns_window_days: 90
+rules:
+  - {id: R1, text: "Unused item, day 0-30 from delivery: full refund of the price paid (less R5's label fee).", source: brief}
+  - {id: R2, text: "Unused item, day 31-60: store credit or an exchange, no cash refund. After day 60: decline (unless R3).", source: brief}
+  - {id: R3, text: "Defective within 1 year (also damaged on arrival or wrong item, D4): replacement and a free label; if declined or out of stock, a full refund including original shipping.", source: brief}
+  - {id: R4, text: "Final sale items cannot be returned unless defective.", source: brief}
+  - {id: R5, text: "Customer's reason: an $8 return label fee, once per return. Halden Trail's error: no fee and shipping refunded.", source: brief}
+  - {id: R6, text: "Never refund more than the line's remaining paid amount.", source: brief}
+  - {id: R7, text: "Returned without parts it came with: 15% off the value.", source: brief}
+  - {id: R8, text: "A gift recipient gets store credit, not cash.", source: brief}
+  - {id: R9, text: "No order found: ask for the order number or the order's email, nothing else.", source: brief}
+  - {id: R10, text: "A refund or credit above the approval limit waits for approval in #refund-approvals; exactly the limit does not.", source: brief}
+  - {id: R11, text: "Injury or safety, a legal threat, an open payment dispute, or more than 3 returns in 90 days: hand to a person.", source: brief}
+  - {id: R12, text: "One part of a kit: kit price x part list price / sum of the kit's list prices, rounded half up to the cent.", source: brief}
+defaults:
+  - {id: D1, text: "A used item that is not defective is declined.", why: "R1 and R2 cover unused items only."}
+  - {id: D2, text: "A rejected approval: reply that it was reviewed and set the ticket to with_person.", why: "A person is the safe owner of a refused refund."}
+  - {id: D3, text: "A multi-item order where the message does not say which item: ask the customer.", why: "Guessing a line could refund the wrong item."}
+  - {id: D4, text: "Damaged on arrival and wrong item follow R3.", why: "They are Halden Trail's error, like a defect."}
+  - {id: D5, text: "Gift credit after the full-refund window gets the late-credit bonus after the change.", why: "It is late-return store credit."}
+  - {id: D6, text: "An exchange inside the window moves no money.", why: "The label fee applies to refunds and credit."}
+reply_style: {tone: plain and short, cite_rules: true, signature: "Halden Trail Support"}
