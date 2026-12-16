@@ -4,6 +4,10 @@ It behaves like the brief says the real one does where it matters for money:
 - a refund above a line's remaining paid amount is refused;
 - a write with an idempotency_key already seen returns the first answer and changes nothing;
 - `down` makes the next N calls fail with a retryable 503 (an outage).
+- `real_shapes` answers like the real Sim Hours world: {"status", "response"}, where a refusal
+  ({"status": "error", "response": {"error": "out_of_stock"}}) or an outage in `outage_tools`
+  ({"status": "unavailable", ...503}) comes inside an ok answer. Those pass the same check the real
+  WorldClient makes (`inner_failure`), so the desk sees what it would see live.
 """
 
 from __future__ import annotations
@@ -11,7 +15,9 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from refund_desk.chassis.world import WorldError
+import json
+
+from refund_desk.chassis.world import WorldError, inner_failure
 
 
 class FakeWorld:
@@ -28,6 +34,8 @@ class FakeWorld:
         self.keys: dict[str, Any] = {}
         self.down = 0
         self.in_stock = True
+        self.real_shapes = False
+        self.outage_tools: dict[str, int] = {}  # tool -> how many next calls answer "unavailable" (real shape)
 
     # -- set-up helpers --------------------------------------------------------------------------
     def add_order(self, oid: str, delivered: str, lines: list[dict[str, Any]], email: str = "c@example.com",
@@ -51,12 +59,29 @@ class FakeWorld:
         if self.down > 0:
             self.down -= 1
             raise WorldError(f"{name}: 503 service unavailable", retryable=True)
+        if self.outage_tools.get(name, 0) > 0:
+            self.outage_tools[name] -= 1
+            return self._as_client_sees(name, {"status": "unavailable", "replayed": False, "tool": name,
+                                               "response": {"error": "service_unavailable", "status": 503}})
         key = args.get("idempotency_key")
         if key and key in self.keys:
-            return self.keys[key]
+            return self._as_client_sees(name, self.keys[key])
         out = getattr(self, name)(args)
+        if self.real_shapes:
+            failed = isinstance(out, dict) and (out.get("error") or out.get("status") == "out_of_stock")
+            if failed and "error" not in out:
+                out = {"error": out.get("status"), **{k: v for k, v in out.items() if k != "status"}}
+            out = {"status": "error" if failed else "ok", "replayed": False, "response": out, "tool": name}
         if key:
             self.keys[key] = out
+        return self._as_client_sees(name, out)
+
+    @staticmethod
+    def _as_client_sees(name: str, out: Any) -> Any:
+        failure = inner_failure(out)
+        if failure is not None:
+            retryable, details = failure
+            raise WorldError(f"{name}: {json.dumps(details, default=str)[:500]}", retryable=retryable, data=details)
         return out
 
     def helpdesk_get_ticket(self, a: dict[str, Any]) -> Any:

@@ -61,8 +61,27 @@ def _type(prop: dict[str, Any]) -> str:
     return t or "string"
 
 
+def _deref(prop: dict[str, Any], root: dict[str, Any]) -> dict[str, Any]:
+    """Follow a local "$ref": "#/$defs/Name" (also inside anyOf) to the schema it names."""
+    for _ in range(5):
+        ref = prop.get("$ref")
+        if not ref:
+            alts = [a for a in prop.get("anyOf") or [] if a.get("type") != "null"]
+            if len(alts) == 1 and "$ref" in alts[0]:
+                prop = alts[0]
+                continue
+            return prop
+        node: Any = root
+        for part in ref.lstrip("#/").split("/"):
+            node = node.get(part, {}) if isinstance(node, dict) else {}
+        prop = node or {}
+    return prop
+
+
 def _coerce(v: Any, prop: dict[str, Any]) -> Any:
     t = _type(prop)
+    if isinstance(v, (dict, list)) and t in ("string", "object"):
+        return v  # never flatten a structured value into text
     if t == "string" and not isinstance(v, str):
         return str(v)
     if t == "integer" and isinstance(v, str) and v.isdigit():
@@ -72,11 +91,17 @@ def _coerce(v: Any, prop: dict[str, Any]) -> Any:
     return v
 
 
-def build_args(schema: dict[str, Any] | None, values: dict[str, Any], tool: str = "") -> dict[str, Any]:
+def build_args(schema: dict[str, Any] | None, values: dict[str, Any], tool: str = "",
+               root: dict[str, Any] | None = None) -> dict[str, Any]:
     values = {k: v for k, v in values.items() if v is not None}
-    if not schema or not schema.get("properties"):
+    root = root or schema or {}
+    if not schema:
         return values
-    props: dict[str, Any] = schema["properties"]
+    if not schema.get("properties"):
+        # a tool that declares no arguments (like `view`) refuses any we send ("check unexpected")
+        closed = "properties" in schema or schema.get("additionalProperties") is False
+        return {} if closed else values
+    props: dict[str, Any] = {k: _deref(v, root) for k, v in schema["properties"].items()}
     args: dict[str, Any] = {}
     used: set[str] = set()
     for p, prop in props.items():
@@ -93,7 +118,7 @@ def build_args(schema: dict[str, Any] | None, values: dict[str, Any], tool: str 
                 break
         else:
             if _type(prop) == "object" and prop.get("properties"):
-                sub = build_args(prop, values, f"{tool}.{p}")
+                sub = build_args(prop, values, f"{tool}.{p}", root)
                 if sub:
                     args[p] = sub
     missing = [r for r in schema.get("required") or [] if r not in args]
@@ -136,3 +161,60 @@ def person_id(people: list[dict[str, str]], first_name: str) -> str:
                 ascii_lower(p["name"]).startswith(want):
             return p["id"]
     return first_name
+
+
+ROLE_WORDS = {
+    "finance": ("finance", "accounts", "billing", "payments", "controller", "cfo"),
+    "it": ("it", "engineer", "engineering", "systems", "platform", "developer", "tech", "technology", "ops engineer"),
+    "support": ("support", "service", "care", "helpdesk", "help desk", "agent", "team lead"),
+    "operations": ("operations", "ops", "head", "director", "manager", "owner", "founder"),
+}
+
+
+def candidates(people: list[dict[str, str]], who: str) -> list[tuple[str, str]]:
+    """The people to ask about one topic, best first, as (label, world id).
+
+    `who` is a comma list of first names and role words ("tomas,ivy,finance"). A name we do not find in
+    `view` is still tried by name (the world may know it). People `view` lists but `who` does not name come
+    last, so a topic can reach someone new.
+    """
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def add(label: str, pid: str) -> None:
+        if pid not in seen:
+            seen.add(pid)
+            out.append((label, pid))
+
+    for token in [t.strip() for t in who.split(",") if t.strip()]:
+        if token in ROLE_WORDS:
+            for p in people:
+                role = ascii_lower(p.get("role", ""))
+                if any(w in role.replace("/", " ").split() or (" " in w and w in role) for w in ROLE_WORDS[token]):
+                    add(ascii_lower(p["name"]).split()[0] if p.get("name") else p["id"], p["id"])
+        else:
+            add(token, person_id(people, token))
+    for p in people:
+        add(ascii_lower(p["name"]).split()[0] if p.get("name") else p["id"], p["id"])
+    return out
+
+
+def suggested_of(view: Any) -> list[tuple[str, str]]:
+    """Questions a person in `view` suggests asking them: [(world id, question)]."""
+    found: list[tuple[str, str]] = []
+
+    def walk(x: Any) -> None:
+        if isinstance(x, dict):
+            pid = x.get("id") or x.get("person_id") or x.get("persona_id")
+            for k in ("suggested_questions", "suggested", "ask_about", "questions"):
+                v = x.get(k)
+                if pid and isinstance(v, list):
+                    found.extend((str(pid), q.strip()) for q in v if isinstance(q, str) and q.strip())
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+
+    walk(view)
+    return list(dict.fromkeys(found))

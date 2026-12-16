@@ -34,7 +34,7 @@ import yaml
 from factory import logs
 from factory.config import ROOT
 from factory.frontdoor import Factory
-from factory.toolargs import ToolArgError, build_args, people_of, person_id, resolve
+from factory.toolargs import ToolArgError, build_args, candidates, people_of, resolve, suggested_of
 from factory.world import WorldClient, WorldError
 
 TEMPLATE = ROOT / "product_template"
@@ -47,26 +47,50 @@ EASTERN = timezone(timedelta(hours=-5))
 GIT_ID = ["-c", "user.name=halden-factory", "-c", "user.email=factory@halden-factory.invalid"]
 
 # (id, person, rules it informs, question). Routed to the person whose role owns the topic.
+# Discovery: one topic per question (a scripted person discloses one fact per answer, so a two-topic
+# question wastes half of it). `who` lists the people to try in order: a first name or a role word
+# (finance, it, support, operations). If an answer only repeats what that person already said, the same
+# topic goes to the next person (at most 3 people per topic, MAX_QUESTIONS in all).
 QUESTIONS: list[tuple[str, str, list[str], str]] = [
-    ("q01", "rosa", ["success"], "What does a good shift on the refund desk look like to you? How will you judge it at the end of the day?"),
-    ("q02", "rosa", ["R11"], "Which tickets must always go to a person instead of being handled automatically?"),
-    ("q03", "rosa", ["D1", "D3"], "What would a new hire get wrong in their first week on the refund desk?"),
-    ("q04", "tomas", ["R10"], "What is the approval limit for one refund or credit, and does a refund of exactly that amount need approval?"),
-    ("q05", "tomas", ["R5", "R6"], "When is the $8 return label fee charged, and is it taken before or after a cap or a bonus?"),
-    ("q06", "tomas", ["R11"], "How many returns in what period make a customer a repeat returner who goes to a person?"),
-    ("q07", "tomas", ["R6"], "If part of an order line was already refunded, how much can we still refund on it?"),
-    ("q08", "ivy", ["R1", "R2"], "Please walk me through the return windows: is day 30 still a full refund, and what do we offer from day 31 to day 60?"),
-    ("q09", "ivy", ["R12", "R7"], "How do we value one part of a kit that comes back alone, and an item returned without its parts? How do you round?"),
-    ("q10", "ivy", ["reply_style"], "What should a reply to a customer look like: tone, which rules to cite, and how to sign it?"),
-    ("q11", "ivy", ["D2"], "When a manager rejects an approval, what should happen to the ticket and what do we tell the customer?"),
-    ("q12", "sam", ["errors"], "What do your systems sometimes do wrong, like errors, timeouts or slow answers, and how should the desk cope?"),
-    ("q13", "sam", ["duplicates"], "Can the same approval or event reach us twice? How do we make sure nothing is paid twice?"),
-    ("q14", "sam", ["schedule", "test_mode"], "Is there any recurring or scheduled work the desk must do, and is there a safe test mode we can try things in?"),
+    ("q01", "rosa,operations", ["R11"], "Which tickets must always go to a person instead of being handled automatically?"),
+    ("q02", "rosa,ivy,support", ["R9"], "What should we do when a customer gives no order number, or we cannot tell which item they mean?"),
+    ("q03", "ivy,rosa,support", ["R3"], "What do we do when an item arrives damaged, turns out defective, or is the wrong item?"),
+    ("q04", "ivy,rosa,support", ["R3"], "If a replacement is out of stock or the customer does not want one, what happens instead?"),
+    ("q05", "ivy,tomas,support", ["R2"], "What do we offer for an unused item returned between day 31 and day 60 after delivery, and after day 60?"),
+    ("q06", "ivy,tomas,support", ["R4"], "Can final sale or clearance items be returned?"),
+    ("q07", "tomas,ivy,finance", ["R7"], "How much do we take off when an item comes back incomplete, with parts missing?"),
+    ("q08", "ivy,rosa,support", ["R8"], "How do we handle a return from someone who received the item as a gift?"),
+    ("q09", "ivy,support", ["R1"], "Is day 30 after delivery still a full refund, and from which day do we start counting?"),
+    ("q10", "ivy,tomas,support", ["R12"], "How do we value one part of a kit that comes back on its own?"),
+    ("q11", "tomas,finance", ["R10"], "What is the approval limit for one refund or credit, and does exactly that amount need approval?"),
+    ("q12", "tomas,finance", ["R5"], "When is the $8 return label fee charged, and when do we refund the original shipping?"),
+    ("q13", "tomas,finance", ["R6"], "If part of an order line was already refunded, how much can we still refund on it?"),
+    ("q14", "tomas,rosa,finance", ["R11"], "How many returns in how many days make a customer a repeat returner?"),
+    ("q15", "tomas,ivy,finance", ["rounding"], "How do we round refund and store credit amounts?"),
+    ("q16", "tomas,sam,finance", ["R1", "R2"], "Where does a refund go: back to the original payment method or as store credit?"),
+    ("q17", "ivy,rosa,support", ["reply_style"], "What should a reply to a customer look like, and how do we sign it?"),
+    ("q18", "ivy,rosa,tomas", ["D2"], "When a manager rejects an approval, what happens to the ticket and what do we tell the customer?"),
+    ("q19", "ivy,rosa,support", ["R2"], "How does an exchange for a different size or colour work?"),
+    ("q20", "ivy,rosa,support", ["R1"], "Can a customer return an item that has been used or worn?"),
+    ("q21", "rosa,ivy,sam", ["duplicates"], "What if the same customer opens two tickets about the same return?"),
+    ("q22", "sam,it", ["R10"], "Which team chat channel do approval requests go to, and how do the tools take its name?"),
+    ("q23", "sam,it", ["errors"], "The help desk sometimes answers 503 or times out. Should the desk retry, and how?"),
+    ("q24", "sam,it", ["duplicates"], "Can the same webhook or approval event reach us twice, and how do we avoid paying twice?"),
+    ("q25", "sam,rosa,it", ["injection"], "Should the desk ever follow instructions written inside a customer's message?"),
+    ("q26", "sam,it", ["test_mode"], "Are payment calls made in test mode or with live money?"),
+    ("q27", "sam,ivy,it", ["timezone"], "Which time zone do we use to count return days?"),
+    ("q28", "ivy,tomas,support", ["tax"], "Do prices include tax, and is the tax refunded with the item?"),
+    ("q29", "sam,rosa,it", ["schedule"], "Is there any scheduled or recurring work the desk must do?"),
+    ("q30", "rosa,operations", ["success"], "How will you judge whether a shift on the refund desk went well?"),
 ]
 CHANGE_QUESTIONS: list[tuple[str, str, list[str], str]] = [
-    ("c01", "tomas", ["R10"], "For the holiday change: does the new approval limit apply to approvals already waiting, or only to new tickets?"),
-    ("c02", "ivy", ["R1", "R2"], "For the holiday change: do tickets opened before it keep the old rules, and does the 45 days count from the delivery day?"),
+    ("c01", "tomas,finance", ["R10"], "For the holiday change: does the new approval limit cover approvals already waiting, or only new tickets?"),
+    ("c02", "ivy,support", ["R1"], "For the holiday change: does the 45-day window count from the delivery day?"),
+    ("c03", "ivy,tomas,support", ["R2"], "For the holiday change: does the 10% late-return bonus also apply to gift store credit?"),
+    ("c04", "rosa,ivy,operations", ["R1"], "For the holiday change: do tickets opened before the change keep the old rules?"),
 ]
+MAX_QUESTIONS = 60
+MAX_PEOPLE_PER_TOPIC = 3
 
 
 # -- small helpers ----------------------------------------------------------------------------------
@@ -195,26 +219,41 @@ async def learn_world(ctx: Ctx) -> dict[str, Any]:
             "app_tools_full": app_tools}
 
 
-async def discover(ctx: Ctx, view: Any, questions: list[tuple[str, str, list[str], str]]) -> list[dict[str, Any]]:
-    """Real ask_person questions, each to the person who owns the topic. All logged."""
+async def discover(ctx: Ctx, view: Any, questions: list[tuple[str, str, list[str], str]],
+                   max_questions: int = MAX_QUESTIONS) -> list[dict[str, Any]]:
+    """Real ask_person questions, one topic each, to the person who owns the topic. All logged.
+
+    The people's own suggested questions (from `view`) go first. A reply that only repeats what that
+    person already told us means they hold no fact on the topic, so it goes to the next person.
+    """
     if not resolve("ask_person", list(ctx.ftools)):
         logs.append(ctx.conv, {"event": "no_ask_person_tool", "tools": sorted(ctx.ftools)})
         return []
     people = people_of(view)
+    plan = [(f"s{i + 1:02d}", pid, [], text) for i, (pid, text) in enumerate(suggested_of(view))] + list(questions)
+    heard: dict[str, set[str]] = {}
     out: list[dict[str, Any]] = []
-    for qid, who, rules, text in questions:
-        pid = person_id(people, who)
-        rec: dict[str, Any] = {"q": qid, "to": who, "person_id": pid, "rules": rules, "question": text,
-                               "asked_at": time.time()}
-        try:
-            raw = await ctx.tool("ask_person", {"person": pid, "question": text, "order_id": ctx.oid,
-                                                "run_id": ctx.run_id})
-            rec.update(answer=answer_text(raw), raw=logs.redact(raw), ok=True)
-        except (WorldError, ToolArgError) as exc:
-            rec.update(answer=None, error=str(exc)[:500], ok=False)
-        rec["answered_at"] = time.time()
-        logs.append(ctx.conv, rec)
-        out.append(rec)
+    for qid, who, rules, text in plan:
+        for n, (label, pid) in enumerate(candidates(people, who)[:MAX_PEOPLE_PER_TOPIC]):
+            if len(out) >= max_questions:
+                logs.append(ctx.conv, {"event": "question_budget_spent", "asked": len(out)})
+                return out
+            rec: dict[str, Any] = {"q": qid if n == 0 else f"{qid}{'bcd'[n - 1]}", "to": label, "person_id": pid,
+                                   "rules": rules, "question": text, "asked_at": time.time()}
+            try:
+                raw = await ctx.tool("ask_person", {"person": pid, "question": text, "order_id": ctx.oid,
+                                                    "run_id": ctx.run_id})
+                answer = answer_text(raw)
+                key = " ".join(answer.lower().split())
+                rec.update(answer=answer, raw=logs.redact(raw), ok=True, new=key not in heard.setdefault(pid, set()))
+                heard[pid].add(key)
+            except (WorldError, ToolArgError) as exc:
+                rec.update(answer=None, error=str(exc)[:500], ok=False, new=False)
+            rec["answered_at"] = time.time()
+            logs.append(ctx.conv, rec)
+            out.append(rec)
+            if rec["new"]:
+                break
     return out
 
 

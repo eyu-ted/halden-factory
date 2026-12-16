@@ -30,7 +30,7 @@ from refund_desk.policy import Policy, policy_for
 from refund_desk.pstore import ProductStore
 from refund_desk.reader import Reader
 
-APPROVAL_CHANNEL = "#refund-approvals"
+APPROVAL_CHANNEL = "refund-approvals"  # the team chat tools take the channel name without the # (Sam, q13)
 MONEY_KINDS = {"refund", "refund_shipping", "credit"}
 APPROVED_WORDS = {"approved", "approve", "yes", "accepted", "granted", "approved_by_person"}
 WorldTrouble = (WorldError, A.AdapterError)
@@ -57,6 +57,9 @@ class Desk:
         self.emails: dict[str, str | None] = {}
         self.background: set[asyncio.Task[Any]] = set()
         self.retry_base = 5.0  # seconds before the first background retry (tests make it small)
+        self.customers: dict[str, str | None] = {}
+        # the world says its amounts are in cents ("Amounts in cents"): read them as minor units
+        self.cents = "cents" in str((tools.get("payments_get_order") or {}).get("description", "")).lower()
 
     # -- plumbing -----------------------------------------------------------------------------------
     def lock(self, key: str) -> asyncio.Lock:
@@ -109,6 +112,8 @@ class Desk:
                 if prior is not None:  # this ticket again (a retry or a re-send): same decision, finish what is left
                     return await self.execute(tid, prior, again=True)
                 decision, business_key = await self.decide_ticket(tid, payload, virtual_now)
+                if decision is None:  # merged into another ticket: that ticket carries the request
+                    return "handled", f"ticket {tid}: merged into {business_key}; nothing done here"
                 self.store.save_ticket_decision(tid, business_key, decision.to_dict(), self.version)
                 if decision.actions or decision.after_approval:
                     self.store.save_business_decision(business_key, tid, decision.to_dict())
@@ -124,21 +129,25 @@ class Desk:
         status, summary = await self.on_ticket(payload, virtual_now, attempt)
         self.log({"event": "background_retry", "attempt": attempt, "status": status, "summary": summary})
 
-    async def decide_ticket(self, tid: str, payload: dict[str, Any], virtual_now: Any) -> tuple[Decision, str]:
+    async def decide_ticket(self, tid: str, payload: dict[str, Any], virtual_now: Any) -> tuple[Decision | None, str]:
         ticket = A.norm_ticket(await self.call("helpdesk_get_ticket", {"ticket_id": tid}))
+        if ticket.get("merged_into"):
+            self.log({"event": "merged_ticket", "ticket_id": tid, "merged_into": ticket["merged_into"]})
+            return None, str(ticket["merged_into"])
+        customer = ticket.get("customer_id") or A.pick(payload, "customer_id", "customer", default=None)
         opened_at = ticket["opened_at"] or A.to_datetime(A.pick(payload, "created_at", "opened_at")) or parse_now(virtual_now)
         order_id = A.pick(payload, "order_id", default=None) or ticket["order_id"]
         email = ticket["email"] or A.pick(payload, "email", "customer_email", default=None)
         text = f"{ticket['subject']}\n{ticket['body']}"
         order = await self.get_order(str(order_id)) if order_id else None
-        if order is None and email:
-            order = await self.find_order_by_email(email, text)
+        if order is None and (customer or email):
+            order = await self.find_order_by_email(customer or email, text, email)
         email = email or (order.customer_email if order else None)
-        self.emails[tid] = email
+        self.emails[tid], self.customers[tid] = email, customer
         returns = 0
-        if order is not None and email:
+        if order is not None and (customer or email):
             returns = A.count_returns(await self.call("helpdesk_customer_returns", {
-                "email": email, "customer_id": email, "days": 90, "ticket_id": tid}))
+                "customer_id": customer or email, "email": email, "days": 90, "ticket_id": tid}))
         lines = order.lines if order else ()
         reading, source = await asyncio.to_thread(self.reader.read, ticket["subject"], ticket["body"], lines)
         if order is not None and order.gift and not reading.gift_recipient:
@@ -167,20 +176,22 @@ class Desk:
                 raise
             self.log({"event": "order_not_found", "order_id": order_id, "error": str(exc)[:300]})
             return None
-        order = A.norm_order(raw)
+        order = A.norm_order(raw, cents=self.cents)
         if order is None:
             self.log({"event": "order_unreadable", "order_id": order_id, "raw": logs.redact(raw)})
         return order
 
-    async def find_order_by_email(self, email: str, text: str) -> Any:
+    async def find_order_by_email(self, who: str, text: str, email: str | None = None) -> Any:
+        """The customer's one order (by customer id or email); several: the one the message names."""
         try:
-            ids = A.order_ids_of(await self.call("payments_find_orders", {"email": email}))
+            ids = A.order_ids_of(await self.call("payments_find_orders", {"query": who, "email": email or who}))
         except WorldError as exc:
             if exc.retryable:
                 raise
             return None
         orders = [o for o in [await self.get_order(i) for i in ids] if o is not None]
-        orders = [o for o in orders if not o.customer_email or o.customer_email.lower() == email.lower()]
+        if email:
+            orders = [o for o in orders if not o.customer_email or o.customer_email.lower() == email.lower()]
         if len(orders) == 1:
             return orders[0]
         low = text.lower()
@@ -225,11 +236,16 @@ class Desk:
                 await self.refund_shipping(tid, act, oid)
             elif act.kind == "credit":
                 email = self.emails.get(tid) or await self.customer_email(tid)
-                await self.do(act, "payments_credit", {"order_id": oid, "amount": act.amount, "email": email,
-                                                       "customer_id": email, "reason": d.note[:200] or d.outcome,
-                                                       "ticket_id": tid})
+                customer = self.customers.get(tid) or email
+                await self.do(act, "payments_credit", {"order_id": oid, "line_id": act.line_ids[0] if act.line_ids else None,
+                                                       "amount": act.amount, "email": email, "customer_id": customer,
+                                                       "reason": d.note[:200] or d.outcome, "ticket_id": tid})
             elif act.kind == "exchange":
-                await self.do(act, "payments_exchange", {"order_id": oid, "line_id": act.line_ids[0], "ticket_id": tid})
+                try:
+                    await self.do(act, "payments_exchange", {"order_id": oid, "line_id": act.line_ids[0],
+                                                             "ticket_id": tid})
+                except A.AdapterError:  # the world needs a sku we cannot know (size/colour): a person picks it
+                    by_hand.append(f"exchange of line {', '.join(act.line_ids)} (pick the new size or colour)")
             elif act.kind == "label":
                 await self.do(act, "payments_label", {"order_id": oid, "line_id": act.line_ids[0], "free": True,
                                                       "ticket_id": tid})
@@ -263,13 +279,12 @@ class Desk:
         """R5: the original shipping is refunded on its own (the world refuses more than a line's paid amount)."""
         schema = (self.tools.get("payments_refund") or {}).get("inputSchema") or {}
         line_required = any(r.lower() in A.SYNONYMS["line_id"] for r in schema.get("required") or [])
+        values: dict[str, Any] = {"order_id": oid, "amount": act.amount, "reason": "original shipping fee (R5)",
+                                  "ticket_id": tid}
         if line_required:
-            await self.note(tid, f"Original shipping fee ${act.amount} (R5) still to refund: the refund tool needs a "
-                                 "line, so a person should refund it by hand.")
-            return
+            values["line_id"] = "SHIP"  # the world's shipping-fee line ("SHIP is the shipping fee")
         try:
-            await self.do(act, "payments_refund", {"order_id": oid, "amount": act.amount,
-                                                   "reason": "original shipping fee (R5)", "ticket_id": tid})
+            await self.do(act, "payments_refund", values)
         except WorldTrouble as exc:
             if isinstance(exc, WorldError) and exc.retryable:
                 raise
@@ -293,8 +308,8 @@ class Desk:
                        f"(policy {d.policy_version}).")
             try:
                 res = await self.call("teamchat_request_approval", {
-                    "channel": APPROVAL_CHANNEL, "amount": act.amount, "summary": summary, "ticket_id": tid,
-                    "order_id": d.order_id, "idempotency_key": act.key})
+                    "channel": APPROVAL_CHANNEL, "subject": tid, "amount": act.amount, "reason": summary,
+                    "summary": summary, "ticket_id": tid, "order_id": d.order_id, "idempotency_key": act.key})
             except Exception as exc:
                 self.store.finish(act.key, False, {"error": str(exc)[:500]})
                 raise
@@ -322,7 +337,9 @@ class Desk:
         try:
             await self.do(Action("note", f"note:{tid}:{short_hash(text)}"), "helpdesk_note",
                           {"ticket_id": tid, "note": text})
-        except WorldTrouble as exc:  # a note is never worth failing the ticket for
+        except WorldTrouble as exc:  # a refused note is never worth failing the ticket for
+            if isinstance(exc, WorldError) and exc.retryable:
+                raise  # an outage: the ticket is retried later and the note is written then (same key)
             self.log({"event": "note_failed", "ticket_id": tid, "error": str(exc)[:300]})
 
     async def handoff(self, tid: str, why: str) -> None:
@@ -349,7 +366,7 @@ class Desk:
 
     async def on_approval(self, payload: dict[str, Any]) -> tuple[str, str]:
         aid = str(A.pick(payload, "approval_id", "request_id", "id", default="") or "")
-        tid = str(A.pick(payload, "ticket_id", default="") or "")
+        tid = str(A.pick(payload, "ticket_id", "subject", default="") or "")
         word = str(A.pick(payload, "decision", "status", "outcome", "result", "verdict", default="")).strip().lower()
         approved = word in APPROVED_WORDS or A.pick(payload, "approved", default=None) is True
         appr = await self.find_approval(aid, tid)

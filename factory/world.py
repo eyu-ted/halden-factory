@@ -64,6 +64,34 @@ def _looks_retryable(text: str) -> bool:
     return any(s in t for s in ("503", "unavailable", "timeout", "timed out", "try again", "temporarily"))
 
 
+FAILED_STATUSES = {"error", "failed", "failure", "unavailable", "timeout", "busy", "rate_limited"}
+RETRY_WORDS = {"unavailable", "timeout", "busy", "rate_limited"}
+
+
+def inner_failure(value: Any) -> tuple[bool, Any] | None:
+    """A failure the world reports inside an ok envelope, as (retryable, details); None when the call worked.
+
+    The real world answers {"status": "ok", "response": {...}} on success and, with ok still true outside,
+    {"status": "unavailable", "response": {"error": "service_unavailable", "status": 503}} during an outage
+    or {"status": "error", "response": {"error": "out_of_stock"}} when it refuses. Both must stop the caller.
+    """
+    if not isinstance(value, dict):
+        return None
+    status = value.get("status")
+    resp = value.get("response") if isinstance(value.get("response"), dict) else None
+    failed = isinstance(status, str) and resp is not None and status.lower() != "ok"
+    failed = failed or (isinstance(status, str) and status.lower() in FAILED_STATUSES)
+    if resp is not None and resp.get("error") and resp.get("ok") is not True:
+        failed = True
+    if not failed:
+        return None
+    details = resp if resp is not None else value
+    code = resp.get("status") if resp is not None else None
+    text = json.dumps(details, default=str)
+    retryable = (str(status).lower() in RETRY_WORDS or code in RETRY_STATUSES or _looks_retryable(text))
+    return retryable, details
+
+
 class WorldClient:
     def __init__(self, mcp_url: str, token: str, *, log_path: Path | None = None, who: str = "factory",
                  timeout: float = 30.0, attempts: int = 5, base_delay: float = 0.5,
@@ -154,6 +182,18 @@ class WorldClient:
                     raise WorldError(f"{name}: {text[:500]}", retryable=_looks_retryable(text),
                                      data=tool_result(result))
                 value = tool_result(result)
+                # Sim Hours wraps answers as {"ok", "data", "error", "grade"}: return the data, raise the error
+                if isinstance(value, dict) and "ok" in value and ("data" in value or "error" in value):
+                    if value.get("ok") is False:
+                        err = value.get("error")
+                        raise WorldError(f"{name}: {json.dumps(err, default=str)[:500]}",
+                                         retryable=_looks_retryable(json.dumps(err, default=str)), data=err)
+                    value = value.get("data") if value.get("data") is not None else {}
+                failure = inner_failure(value)  # an outage or a refusal reported inside an ok envelope
+                if failure is not None:
+                    retryable, details = failure
+                    raise WorldError(f"{name}: {json.dumps(details, default=str)[:500]}",
+                                     retryable=retryable, data=details)
                 self._log(name, arguments, attempt, started, ok=True, result=value)
                 return value
             except (httpx.TransportError, httpx.TimeoutException) as exc:

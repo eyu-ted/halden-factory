@@ -88,7 +88,7 @@ async def test_e2_approval_then_refund_once_even_with_duplicate_events(tmp_path)
     desk = make_desk(w, tmp_path)
     status, _ = await desk.handle("ticket.created", {"ticket_id": "T2"}, NOW)
     assert status == "deferred" and w.money == [] and len(w.approvals) == 1
-    assert w.approvals[0]["channel"] == "#refund-approvals" and "T2" not in w.replies
+    assert w.approvals[0]["channel"] == "refund-approvals" and "T2" not in w.replies
     event = {"approval_id": "ap1", "decision": "approved", "event_id": "e9"}
     status, summary = await desk.handle("approval.decided", event, NOW)
     assert status == "handled", summary
@@ -204,3 +204,151 @@ def test_keyword_reader_reads_one_kit_part_even_when_the_kit_is_named():
     assert keyword_reading("Returning the unused pan from my cook kit.", (kit,)).kit_part == "pan"
     assert keyword_reading("Returning the whole cook kit, pot and pan.", (kit,)).kit_part is None
     assert keyword_reading("Returning my cook kit.", (kit,)).kit_part is None
+
+
+def test_real_world_order_shape_in_cents_with_ship_line_and_remaining():
+    from refund_desk.adapter import customer_of, norm_order, norm_ticket
+
+    raw = {"order_id": "O1", "customer": "C7", "email": "a@b.c", "delivered_on": "2026-12-01", "gift": False,
+           "dispute_open": False, "lines": [
+               {"line_id": "L1", "sku": "RJ-M", "name": "Rain jacket", "paid": 18000, "list_price": 18000,
+                "final_sale": False, "kit_parts": [], "refunded": 0, "credited": 0, "remaining": 18000},
+               {"line_id": "L2", "sku": "CK", "name": "Cook kit", "paid": 12000, "refunded": 2000, "credited": 0,
+                "remaining": 10000, "kit_parts": [{"name": "pot", "list_price": 8000}, {"name": "pan", "list_price": 6000}]},
+               {"line_id": "SHIP", "name": "Shipping", "paid": 695, "remaining": 695}]}
+    o = norm_order(raw, cents=True)
+    assert [ln.line_id for ln in o.lines] == ["L1", "L2"] and o.shipping_fee == D("6.95")
+    assert o.lines[0].price_paid == D("180.00") and o.lines[1].remaining == D("100.00")
+    assert o.lines[1].kit_parts[1].list_price == D("60.00") and customer_of(raw) == "C7"
+    t = norm_ticket({"ticket_id": "T1", "customer": "C7", "order_id": "O1", "text": "Return it", "status": "open"})
+    assert (t["customer_id"], t["email"], t["body"], t["order_id"]) == ("C7", None, "Return it", "O1")
+
+
+async def test_world_envelope_is_unwrapped_and_errors_raise():
+    import json as _json
+
+    import httpx
+
+    from refund_desk.chassis.world import WorldClient, WorldError
+
+    def handler(request):
+        msg = _json.loads(request.content)
+        if msg.get("method") == "initialize":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "x"}})
+        if "id" not in msg:
+            return httpx.Response(202)
+        name = msg["params"]["name"]
+        body = {"ok": True, "data": {"count": 2}, "error": None, "grade": None} if name == "good" else \
+            {"ok": False, "data": None, "error": {"code": "exceeds_remaining", "message": "too much"}, "grade": None}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], "result": {
+            "content": [{"type": "text", "text": _json.dumps(body)}], "isError": False}})
+
+    w = WorldClient("http://w/mcp", "t", transport=httpx.MockTransport(handler), attempts=1)
+    assert await w.call("good", {}) == {"count": 2}
+    with pytest.raises(WorldError) as e:
+        await w.call("bad", {})
+    assert "exceeds_remaining" in str(e.value) and not e.value.retryable
+    await w.aclose()
+
+
+def test_real_world_wrapped_order_with_lines_keyed_by_id():
+    from refund_desk.adapter import count_returns, norm_order, norm_ticket, order_ids_of
+
+    raw = {"status": "ok", "replayed": False, "tool": "payments_get_order", "response": {"order": {
+        "id": "HO-131", "customer": "cust-131", "email": "dee@example.com", "delivered_on": "2026-12-08",
+        "gift": False, "dispute_open": False, "lines": {"L1": {
+            "line_id": "L1", "sku": "hiking-socks", "name": "Hiking socks 3-pack", "qty": 1, "paid": 2400,
+            "list_price": 2400, "final_sale": False, "parts": [], "refunded": 0, "credited": 0, "remaining": 2400}}}}}
+    o = norm_order(raw, cents=True)
+    assert o is not None and o.order_id == "HO-131" and o.lines[0].price_paid == D("24.00")
+    t = norm_ticket({"status": "ok", "response": {"ticket": {"id": "TK-1", "customer": "cust-131",
+                                                             "order_id": "HO-131", "text": "Return the socks"}}})
+    assert (t["ticket_id"], t["customer_id"], t["order_id"], t["body"]) == ("TK-1", "cust-131", "HO-131", "Return the socks")
+    assert count_returns({"status": "ok", "response": {"customer": "c", "count": 2, "returns": []}}) == 2
+    assert order_ids_of({"status": "ok", "response": {"orders": ["HO-1", "HO-2"]}}) == ["HO-1", "HO-2"]
+
+
+def test_merged_into_beside_the_ticket_is_seen():
+    from refund_desk.adapter import norm_ticket
+
+    raw = {"status": "ok", "response": {"merged_into": "TK-7", "text": "x", "ticket": {"id": "TK-9", "text": "x"}}}
+    assert norm_ticket(raw)["merged_into"] == "TK-7"
+    raw["response"]["merged_into"] = ""
+    assert norm_ticket(raw)["merged_into"] is None
+
+
+# -- failures the real world reports inside an ok answer (attempt 1: TK-115, TK-122, TK-130) ------------
+
+async def test_real_shape_out_of_stock_becomes_full_refund_with_shipping(tmp_path):
+    w = FakeWorld()
+    w.real_shapes, w.in_stock = True, False
+    w.add_order("O4", "2026-12-10", [{"line_id": "L1", "name": "Headlamp", "price_paid": "45.00"}], shipping="6.95")
+    w.add_ticket("T4", "My headlamp arrived cracked.", "2026-12-11T09:00:00-05:00", order_id="O4")
+    desk = make_desk(w, tmp_path)
+    status, summary = await desk.handle("ticket.created", {"ticket_id": "T4"}, NOW)
+    assert status == "handled" and "refund" in summary, summary
+    assert w.paid_total() == D("51.95") and len(w.money) == 2 and w.status["T4"] == "solved"
+
+
+async def test_ticket_unreadable_during_outage_is_deferred_not_guessed(tmp_path):
+    w = jacket_world()
+    w.real_shapes = True
+    w.outage_tools = {"helpdesk_get_ticket": 2}
+    desk = make_desk(w, tmp_path)
+    status, _ = await desk.handle("ticket.created", {"ticket_id": "T1"}, NOW)
+    assert status == "deferred" and not w.money  # nothing decided without the customer's words
+    await settle(desk)
+    assert w.paid_total() == D("172.00") and w.status["T1"] == "solved"
+
+
+async def test_reply_note_and_status_lost_to_an_outage_are_done_later(tmp_path):
+    w = jacket_world()
+    w.real_shapes = True
+    w.outage_tools = {"helpdesk_reply": 1, "helpdesk_note": 1, "helpdesk_set_status": 1}
+    desk = make_desk(w, tmp_path)
+    await desk.handle("ticket.created", {"ticket_id": "T1"}, NOW)
+    await settle(desk)
+    assert len(w.money) == 1 and w.replies.get("T1") and w.notes.get("T1") and w.status["T1"] == "solved"
+
+
+async def test_inner_failures_are_raised_by_the_client():
+    import json as _json
+
+    import httpx
+
+    from refund_desk import adapter as A
+    from refund_desk.chassis.world import WorldClient, WorldError
+
+    seen = {"flaky": 0}
+
+    def handler(request):
+        msg = _json.loads(request.content)
+        if msg.get("method") == "initialize":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "x"}})
+        if "id" not in msg:
+            return httpx.Response(202)
+        name = msg["params"]["name"]
+        down = {"status": "unavailable", "replayed": False, "response": {"error": "service_unavailable", "status": 503}}
+        data = {"outage": down,
+                "oos": {"status": "error", "replayed": False, "response": {"error": "out_of_stock", "sku": "x"}},
+                "refund": {"status": "ok", "replayed": False,
+                           "response": {"ok": True, "refund_id": "rf_1", "status": "pending"}}}.get(name)
+        if name == "flaky":
+            seen["flaky"] += 1
+            data = down if seen["flaky"] == 1 else {"status": "ok", "response": {"ticket": {"id": "T"}}}
+        body = {"ok": True, "data": data, "error": None, "grade": None}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], "result": {
+            "content": [{"type": "text", "text": _json.dumps(body)}], "isError": False}})
+
+    w = WorldClient("http://w/mcp", "t", transport=httpx.MockTransport(handler), attempts=1)
+    with pytest.raises(WorldError) as e:
+        await w.call("outage", {})
+    assert e.value.retryable
+    with pytest.raises(WorldError) as e:
+        await w.call("oos", {})
+    assert not e.value.retryable and A.out_of_stock(str(e.value)) and A.out_of_stock(e.value.data)
+    assert (await w.call("refund", {}))["response"]["refund_id"] == "rf_1"  # an inner "pending" is not a failure
+    await w.aclose()
+    w2 = WorldClient("http://w/mcp", "t", transport=httpx.MockTransport(handler), attempts=3, base_delay=0.01)
+    assert (await w2.call("flaky", {}))["response"]["ticket"]["id"] == "T"  # retried after the outage
+    await w2.aclose()

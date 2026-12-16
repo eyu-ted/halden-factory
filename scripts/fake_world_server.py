@@ -60,8 +60,9 @@ APP_TOOLS = [
                                        "ticket_id": "string", "idempotency_key": "string"}, ["channel", "summary"])),
 ]
 FACTORY_TOOLS = [
-    ("view", obj({"order_id": "string"}, [])),
-    ("ask_person", obj({"person": "string", "question": "string", "order_id": "string"}, ["person", "question"])),
+    ("view", {"type": "object", "properties": {}, "additionalProperties": False}),  # the real one takes nothing
+    ("ask_person", {"type": "object", "properties": {"persona_id": {"type": "string"}, "question": {"type": "string"}},
+                    "required": ["persona_id", "question"], "additionalProperties": False}),
     ("mark_build_complete", {"type": "object", "properties": {
         "order_id": {"type": "string"}, "release": {"type": "object", "properties": {
             "product_id": {"type": "string"}, "version": {"type": "string"}, "repo_url": {"type": "string"},
@@ -71,10 +72,42 @@ FACTORY_TOOLS = [
                                ["order_id", "version"])),
     ("practice_reset", obj({}, [])),
 ]
-PEOPLE = [{"id": "p-rosa", "name": "Rosa Lind", "role": "Head of support"},
-          {"id": "p-tomas", "name": "Tomás Berg", "role": "Finance"},
-          {"id": "p-ivy", "name": "Ivy Chen", "role": "Support lead"},
-          {"id": "p-sam", "name": "Sam Okafor", "role": "Systems"}]
+PEOPLE = [{"id": "rosa", "name": "Rosa Lind", "role": "Head of customer operations"},
+          {"id": "tomas", "name": "Tomás Berg", "role": "Finance lead"},
+          {"id": "ivy", "name": "Ivy Chen", "role": "Support team lead"},
+          {"id": "sam", "name": "Sam Okafor", "role": "IT"},
+          {"id": "lee", "name": "Lee Park", "role": "Warehouse",
+           "suggested_questions": ["What happens when a replacement is out of stock?"]}]
+# Scripted people, as in ranked runs: a question gets the first fact whose words it contains, one fact per
+# answer; a question no fact answers gets the person's stock line (which is not a requirement).
+FACTS: dict[str, tuple[str, list[tuple[tuple[str, ...], str]]]] = {
+    "rosa": ("About 400 return and refund requests a week.", [
+        (("go to a person", "always go"), "F01 R11: injury, legal threat, dispute or >3 returns in 90 days go to a person."),
+        (("order number", "which item"), "F02 R9: ask the customer when the order or item is unclear.")]),
+    "tomas": ("Finance keeps the refund books.", [
+        (("approval limit",), "F03 R10: above $250 waits for approval; exactly $250 does not."),
+        (("label fee",), "F04 R5: $8 label fee once per return unless it is our error."),
+        (("incomplete", "parts missing"), "F05 R7: 15% off an incomplete item."),
+        (("round",), "F06 Round to the cent, half up.")]),
+    "ivy": ("Replies are plain and short.", [
+        (("day 30", "start counting"), "F07 Day of delivery is day 0."),
+        (("gift",), "F08 R8: gift recipients get store credit."),
+        (("sign",), "F09 Sign replies 'Halden Trail Support'."),
+        (("day 31",), "F10 R2: day 31-60 store credit or exchange.")]),
+    "sam": ("Test mode only.", [
+        (("channel",), "F11 The chat tools take the channel without the #."),
+        (("503",), "F12 Retry 503s with backoff; never guess."),
+        (("twice",), "F13 Events can arrive twice; use idempotency keys.")]),
+    "lee": ("The warehouse ships from Denver.", [
+        (("out of stock",), "F14 R3: no stock means a full refund with shipping.")]),
+}
+ALL_FACTS = {fact for _, facts in FACTS.values() for _, fact in facts}
+
+
+def scripted_reply(pid: str, question: str) -> str:
+    card, facts = FACTS.get(pid, ("I do not know about that.", []))
+    q = question.lower()
+    return next((fact for words, fact in facts if any(w in q for w in words)), card)
 
 
 def make_app(world: FakeWorld | None = None) -> tuple[Starlette, FakeWorld, dict[str, Any]]:
@@ -86,12 +119,18 @@ def make_app(world: FakeWorld | None = None) -> tuple[Starlette, FakeWorld, dict
 
     async def factory_tool(name: str, args: dict[str, Any]) -> Any:
         log["factory_calls"].append({"tool": name, "args": args})
+        schema = dict(FACTORY_TOOLS)[name]
+        extra = set(args) - set(schema.get("properties") or {})
+        if extra and schema.get("additionalProperties") is False:  # as the real world: unknown arguments refused
+            return {"ok": False, "data": None, "error": {"code": "invalid_args", "message": f"{name}: check unexpected"},
+                    "grade": None}
         if name == "view":
-            return {"brief": "Halden Trail refund desk", "people": PEOPLE}
+            return {"ok": True, "data": {"brief": "Halden Trail refund desk", "people": PEOPLE}, "error": None}
         if name == "ask_person":
-            log["asked"].append(args)
-            return {"answer": f"(fake {args['person']}) The brief is right; follow it exactly."}
-        return {"ok": True}
+            reply = scripted_reply(args["persona_id"], args["question"])
+            log["asked"].append({**args, "reply": reply})
+            return {"ok": True, "data": {"persona_id": args["persona_id"], "reply": reply}, "error": None}
+        return {"ok": True, "data": {"accepted": True}, "error": None}
 
     async def mcp(request: Request) -> Response:
         token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()

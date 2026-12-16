@@ -9,6 +9,7 @@ The front door already handles "same request_id twice" and records every answer.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import httpx
@@ -63,7 +64,15 @@ class Router:
 
     async def on_webhook(self, run_id: str | None, type_: str, webhook_id: str, body: dict[str, Any]) -> None:
         """A world webhook arrives through the relay: hand it to the live app like a delivery."""
+        if isinstance(body, (str, bytes)):  # the raw signed body: parse it
+            try:
+                body = json.loads(body)
+            except ValueError:
+                body = {"raw": body if isinstance(body, str) else body.decode("utf-8", "replace")}
+        if not isinstance(body, dict):
+            body = {"raw": body}
         data = body.get("data") if isinstance(body.get("data"), dict) else body
+        type_ = type_ or str(body.get("type") or "")
         product_id = data.get("product_id") or body.get("product_id") or self.product_for_run(run_id)
         if not product_id:
             logs.append(self.factory.settings.data_dir / "raw" / "router.jsonl",

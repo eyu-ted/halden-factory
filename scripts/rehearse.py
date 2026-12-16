@@ -41,7 +41,7 @@ import uvicorn  # noqa: E402
 
 from factory.config import load_settings  # noqa: E402
 from factory.wiring import build  # noqa: E402
-from fake_world_server import APP_TOKEN, FACTORY_TOKEN, make_app  # noqa: E402
+from fake_world_server import ALL_FACTS, APP_TOKEN, FACTORY_TOKEN, make_app  # noqa: E402
 
 BEFORE = "2026-12-14T09:{:02d}:00-05:00"
 CHANGE_AT = "2026-12-14T14:00:00-05:00"
@@ -116,6 +116,7 @@ async def main(keep: bool) -> int:
     while not fw.started:
         await asyncio.sleep(0.05)
     before, after, expected = seed(world)
+    world.real_shapes = True  # answers shaped like the real world's, refusals and outages inside ok answers
     settings = load_settings()
     _, factory = build(settings)
     problems: list[str] = []
@@ -154,6 +155,8 @@ async def main(keep: bool) -> int:
     for i in range(0, len(before), 5):
         if i == 10:
             world.down = 6
+        if i == 15:  # outages reported inside an ok answer, as on the real run (TK-122)
+            world.outage_tools = {"helpdesk_get_ticket": 2, "helpdesk_reply": 1, "helpdesk_set_status": 1}
         await asyncio.gather(*[deliver(f"r-{tid}", "ticket.created", {"ticket_id": tid, **({"order_id": oid} if oid else {})}, now)
                                for tid, oid, now in before[i:i + 5]])
     await asyncio.sleep(1.0)
@@ -224,6 +227,15 @@ async def main(keep: bool) -> int:
     for need in ("view", "ask_person", "mark_build_complete", "report_change_live"):
         if need not in calls:
             problems.append(f"the harness never called {need}")
+    views = [c for c in wlog["factory_calls"] if c["tool"] == "view"]
+    if not views or any(c["args"] for c in views):
+        problems.append(f"view must be called with no arguments: {views}")
+    heard = {a["reply"] for a in wlog["asked"]}
+    missing = sorted(f.split()[0] for f in ALL_FACTS - heard)
+    print(f"discovery: {len(ALL_FACTS) - len(missing)} of {len(ALL_FACTS)} scripted facts surfaced "
+          f"in {len(wlog['asked'])} questions; missing {missing}")
+    if len(missing) > 1:
+        problems.append(f"discovery missed scripted facts {missing}")
     served = {a["served_by_version"] for r, a in answers.items() if r.startswith("r-T3") or r == "r-T40"}
     if served - {"1.1.0"}:
         problems.append(f"post-change tickets served by {served}")
