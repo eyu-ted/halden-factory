@@ -41,7 +41,9 @@ class Settings:
     records_dir: Path = ROOT  # committed records: ledger/, conversations/, deliveries/
     gemini_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
-    deliver_deadline_s: float = 120.0
+    # what the platform counts as answered in time: run 4 (slow world) had every answer under 50 s on time
+    # and every one over 60 s late, so we answer by 35 s (deadline - 15) and finish slow work in the background
+    deliver_deadline_s: float = 50.0
     max_skew_s: int = 300
     extra: dict[str, str] = field(default_factory=dict)
 
@@ -59,6 +61,6 @@ def load_settings() -> Settings:
         records_dir=Path(env.get("FACTORY_RECORDS_DIR", str(ROOT))),
         gemini_key=env.get("GEMINI_API_KEY", ""),
         gemini_model=env.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
-        deliver_deadline_s=float(env.get("DELIVER_DEADLINE_S", "120")),
+        deliver_deadline_s=float(env.get("DELIVER_DEADLINE_S", "50")),
         max_skew_s=int(env.get("SIGNATURE_MAX_SKEW_S", "300")),
     )

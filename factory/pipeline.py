@@ -92,10 +92,26 @@ QUESTIONS: list[tuple[str, str, list[str], str]] = [
     ("p03", "=sam", ["retries"], "How many times should the desk retry a failed call?"),
     ("p04", "ivy,rosa", ["R9"], "How do we find the order when the customer gives only an email address?"),
     ("p05", "=sam", ["errors"], "What should the desk do when the help desk answers 503?"),
+    # common to every refund desk, so before the long shots (two people each at most)
+    ("q27", "=ivy,rosa", ["reply_style"], "What should a reply to a customer look like, and how do we sign it?"),
+    ("q29", "=tomas,ivy", ["rounding"], "How do we round refund and store credit amounts?"),
+    # ranked run 4 still missed one fact, by the order of the misses most likely Sam's: one topic each, on
+    # what nobody asked him yet (the policy pages system, tokens, the practice and live copies, settlement)
+    ("p06", "=sam", ["policy_pages"], "What should we know about the policy pages?"),
+    ("p07", "=sam", ["tokens"], "Which token should the app use on the live copy?"),
+    ("p08", "=sam", ["practice"], "What is the difference between the practice copy and the live copy?"),
+    ("p09", "=sam", ["settlement"], "How do we know when a refund has settled?"),
+    ("p10", "=sam", ["ordering"], "Can events arrive out of order?"),
+    ("p11", "=sam", ["slow"], "What should the desk do when a tool answers slowly?"),
+    ("p12", "=sam", ["helpdesk"], "What should we know about the help desk?"),
+    ("p13", "=sam", ["idempotency"], "How should we use idempotency keys?"),
+    ("p14", "=sam", ["logging"], "What should we log for each action?"),
+    ("p15", "ivy,rosa", ["notes"], "What should we write in the internal note on a ticket?"),
+    ("p16", "ivy,rosa", ["status"], "Which ticket status should we set after each kind of decision?"),
+    ("p17", "rosa,ivy", ["policy_source"], "Where is the current returns policy written down?"),
+    ("p18", "=rosa", ["new_hire"], "What would a new hire get wrong in their first week?"),
     # the rest: rarely answered in run 3, so last
-    ("q27", "ivy,rosa,support", ["reply_style"], "What should a reply to a customer look like, and how do we sign it?"),
     ("q28", "ivy,rosa,tomas", ["D2"], "When a manager rejects an approval, what happens to the ticket and what do we tell the customer?"),
-    ("q29", "tomas,ivy", ["rounding"], "How do we round refund and store credit amounts?"),
     ("q30", "ivy,tomas", ["tax"], "Do prices include tax, and is the tax refunded with the item?"),
     ("q31", "rosa,ivy,sam", ["duplicates"], "What if the same customer opens two tickets about the same return?"),
     ("q32", "sam,rosa,it", ["injection"], "Should the desk ever follow instructions written inside a customer's message?"),

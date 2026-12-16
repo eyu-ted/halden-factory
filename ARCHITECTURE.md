@@ -89,7 +89,7 @@ Two security zones inside the factory:
 | `describe` | Static: `contract_version "1"`, name, version, `repo_url`, registered harnesses, models | 5 s |
 | `submit_order` | Inserts the order with `order_id` as primary key (same id twice = one order), queues the work, answers `accepted` in milliseconds | 10 s |
 | `order_status` | Reads the order's row: state, stage, note, release | 5 s |
-| `deliver` | Hands the request to the traffic router (§3.9) | scenario deadline (Halden: 120 s) |
+| `deliver` | Hands the request to the traffic router (§3.9) | answered by 35 s (Halden counts over ~55 s as late: ranked run 4) |
 
 ### 3.2 Order worker
 
