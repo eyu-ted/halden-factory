@@ -109,6 +109,18 @@ class Factory:
     def submit_order(self, order: dict[str, Any]) -> SubmitOrderOut:
         first = self.store.order_answer(order["order_id"])
         if first is not None:  # the same order_id twice is one order, with the same answer
+            earlier = (self.store.get_order(order["order_id"]) or {}).get("run_id")
+            if order.get("run_id") and earlier and earlier != order["run_id"]:
+                # A new run reusing an earlier run's order id: replaying the old answer would start no
+                # build, and its tickets would get the old run's answers. Say so loudly instead.
+                logs.append(self.settings.data_dir / "raw" / "errors.jsonl",
+                            {"where": "submit_order", "error": "order id held by an earlier run",
+                             "order_id": order["order_id"], "run_id": order["run_id"], "earlier_run": earlier})
+                print(f"REFUSED order {order['order_id']} of run {order['run_id']}: this data folder holds run "
+                      f"{earlier}; archive data/ and workspace/products/ before a new run", flush=True)
+                return SubmitOrderOut(accepted=False, product_id="",
+                                      message=f"order {order['order_id']} is held by an earlier run; "
+                                              "this harness needs a fresh data folder for a new run")
             return SubmitOrderOut(**first)
         kind = order.get("kind") or "new_product"
         if kind == "change":

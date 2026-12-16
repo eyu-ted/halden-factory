@@ -127,6 +127,19 @@ def test_submit_order_twice_is_one_order(env):
     assert status == 200 and st["state"] == "queued" and st.get("release") is None
 
 
+def test_order_id_reused_by_a_new_run_is_refused_loudly(env):
+    # Ranked run 2 reused run 1's order id; replaying run 1's answer started no build.
+    client, factory, store, _ = env
+    order = {"order_id": "halden-order-1", "run_id": "run-1", "kind": "new_product",
+             "client_name": "Halden Trail", "request_text": "refund desk", "world": {}}
+    _, first = tool(client, "submit_order", order)
+    _, again = tool(client, "submit_order", {**order, "run_id": "run-2"})
+    assert first["accepted"] and not again["accepted"] and "earlier run" in again["message"]
+    assert len(store.orders()) == 1 and store.orders()[0]["run_id"] == "run-1"
+    errors = (factory.settings.data_dir / "raw" / "errors.jsonl").read_text(encoding="utf-8")
+    assert "order id held by an earlier run" in errors and "run-2" in errors
+
+
 def test_change_order_needs_product(env):
     client, *_ = env
     _, out = tool(client, "submit_order", {"order_id": "c-1", "kind": "change", "request_text": "x"})
