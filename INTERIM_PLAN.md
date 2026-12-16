@@ -20,9 +20,11 @@ rest (Pi builder, mutation testing, GitHub App, sandbox image) waits until Thurs
 | 3. Refund app | **Done.** Rules engine, ticket reader, desk service (claimed keys, money guard, approvals, outage retries), web app and mold. 47 tests. `checks/CHECKS.md` waits for your approval. |
 | 4. Pipeline | **Done.** world → discovery (14 `ask_person` questions, logged) → mold → product repo + commit → builder tests + tool self-check → hidden gate (25 checks, money ×3) → own process + health → live → `mark_build_complete`. Ledger row per stage. |
 | 5. Traffic + change | **Done.** Router to the live app process (restarts it if it dies); webhooks forwarded; change order: new tickets held, v1.1.0 built + gated (31 checks) + started beside v1, one-write switch, held tickets to v1.1.0, `report_change_live`. **Local rehearsal PASSED** (15 Dec): ~50 deliveries, outage, duplicate approval, rejection, injection, change mid-shift, re-sends; money exact ($4,013.43), nothing paid twice. |
+| 6. Rehearsal | **Done** (16 Dec): local rehearsal with real answer shapes and outages PASSED; contract check 9/9 after every restart. |
+| 7. Ranked runs | **Done.** Run 1 = 88, run 2 = 0 (stale state, see Phase 7), **run 3 = 97** (41/41 correct, discovery 14/17). |
 
 Facts learned from Sim Hours itself (15 Dec): the Factory contract is MCP over streamable HTTP. We
-have **3 attempts** on the assignment `halden-trail` (scenario v2.0.1), due 2026-12-16 20:00 UTC.
+have **3 attempts** (raised to 5 on 16 Dec) on the assignment `halden-trail` (scenario v2.0.1), due 2026-12-16 20:00 UTC.
 Contract checks are limited to 100 per day.
 
 ---
@@ -244,6 +246,37 @@ dropping a delivery.
 - **Mark the run you submit.** If you mark none, the last closed run counts.
 
 **Done when:** a closed ranked run is marked as your submission, before Wednesday 20:00 UTC.
+
+### Ranked runs (all three)
+
+| Run | Run id | Closed (UTC) | Score | What happened |
+|---|---|---|---|---|
+| 1 | `01a27b94-6562-7035-8758-4a2b549b490c` | Tue 15 Dec 21:48 | **88**, high | Built after two manual repairs (1.0.1, 1.0.2). Correctness 38/41, change 1/2, discovery 7/17. |
+| 2 | `01a27de0-7365-74d8-84d0-9025cc44d53a` | Wed 16 Dec 08:20 | **0**, abandoned | The harness still held run 1's state. See below. Ended on purpose; it could not be rescued. |
+| 3 | `01a27df0-1459-70cd-98b9-2bf751762860` | Wed 16 Dec 08:43 | **97**, high | No manual steps. Correctness 41/41, change 2/2, discovery 14/17; everything else 100%. |
+
+- **Fixed between runs 1 and 3 (Wed morning):**
+  - an error hidden inside an "ok" answer (out of stock, 503) is now a real failure (`inner_failure` in both
+    world clients);
+  - out of stock means a full refund with shipping (TK-115, TK-130);
+  - a ticket read during an outage waits and retries (TK-122);
+  - a reply, note or status lost to an outage is done again later;
+  - `view` gets no arguments;
+  - discovery asks 30 single-topic questions, plus the ones `view` suggests, to the right people.
+- **Run 2's failure:**
+  - **What happened:** every ranked run uses the same order id (`halden-order-1`) and ticket ids (`TK-101`...).
+    The harness keeps "the same order id twice is one order", so it replayed run 1's answer and started no build.
+    Every ticket would also have had run 1's answer.
+  - **Why it could not be rescued:** the run's world keys are sent once, and our logs redact them on purpose.
+  - **Fix:**
+    - run 1's state moved to `data/archive/run1-01a27b94/` and `workspace/archive/run1-01a27b94/`; nothing deleted;
+    - `submit_order` now refuses loudly when a different run reuses an order id (`tests/test_frontdoor.py`);
+    - `scripts/preflight.py` checks for a clean, fresh, single harness before every ranked run.
+  - **The rule:** archive and run preflight before every ranked run.
+- **The counted run:** run 3 is the last closed run, so it counts. Mark it on the website to be sure.
+- **Product repos:**
+  - run 3's is `workspace/products/halden-trail-00da3e7e` (2 commits);
+  - run 1's is `workspace/archive/run1-01a27b94/halden-trail-00da3e7e` (4 commits).
 
 ---
 
