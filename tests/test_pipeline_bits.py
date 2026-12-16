@@ -99,3 +99,123 @@ async def test_discovery_moves_a_topic_on_when_the_answer_repeats(tmp_path):
     out = await discover(ctx, None, qs)
     assert [(a["q"], a["to"], a["new"]) for a in out] == [
         ("q1", "rosa", True), ("q2", "rosa", True), ("q3", "rosa", False), ("q3b", "ivy", True)]
+
+
+# -- discovery that follows the people's own pointers (from the misses of ranked run 3) --------------
+
+ROSA_POINTER = ("I want routine tickets closed without my team and the odd ones passed to us. "
+                "Ask me about success or what comes to a person.")
+TOMAS_POINTER = "Ask me about approvals, limits, fees or repeat refunds and I'll give you the exact rule."
+SAM_POINTER = "Ask me about our systems, errors, approvals or retries."
+IVY_POINTER = "I can walk you through any return rule. Ask me about a specific one."
+
+
+def test_hint_topics_from_the_real_pointers():
+    from factory.pipeline import hint_topics
+
+    assert hint_topics(TOMAS_POINTER) == ["approvals", "limits", "fees", "repeat refunds"]
+    assert hint_topics(SAM_POINTER) == ["your systems", "errors", "approvals", "retries"]
+    assert hint_topics(ROSA_POINTER) == ["success", "what comes to a person"]
+    assert hint_topics(IVY_POINTER) == []
+    assert hint_topics("R10 Approval. Any single refund above $250 waits for approval.") == []
+
+
+def test_stock_replies_are_not_answers():
+    from factory.pipeline import non_answer
+
+    for text in (ROSA_POINTER, TOMAS_POINTER, SAM_POINTER, IVY_POINTER,
+                 "At 09:00: A few refunds this month went out twice and had to be clawed back."):
+        assert non_answer(text), text
+    assert not non_answer("R8 Gifts. A gift recipient gets store credit only.")
+    assert not non_answer("About 400 return and refund requests a week.")
+
+
+def test_rule_tags_are_the_rules_an_answer_gives_not_the_ones_it_mentions():
+    from factory.pipeline import rule_tags
+
+    assert rule_tags("R2 Late returns. After day 60, no return unless R3 applies.") == {"R2"}
+    assert rule_tags("The day of delivery is day 0. Prices include tax. R1 Return window. Unused items ...") == {"R1"}
+    assert rule_tags("Refunds go to the original payment method.") == set()
+
+
+def _halden_people():
+    """Four scripted people that answer by keyword, as in ranked run 3, each with a fact we never found there."""
+    facts = {
+        "rosa": [("measure success", "We measure success by ... at least 70% of routine tickets."),
+                 ("success", "We measure success by ... at least 70% of routine tickets."),
+                 ("come to your team", "R11 Hand to a person. An injury or safety incident ..."),
+                 ("go to a person", "R11 Hand to a person. An injury or safety incident ...")],
+        "tomas": [("approval", "R10 Approval. Any single refund or credit above $250 waits for approval."),
+                  ("limit", "R10 Approval. Any single refund or credit above $250 waits for approval."),
+                  ("fee", "R5 Shipping. When the return is Halden Trail's error ..."),
+                  ("already refunded", "R6 Cap. A refund or credit never exceeds what was paid ..."),
+                  ("repeat refunds", "HIDDEN-T Never refund the same line twice; check past refunds first."),
+                  ("payment method", "Refunds go to the original payment method.")],
+        "ivy": [("late returns", "R2 Late returns. Unused items returned on day 31 to day 60 get store credit."),
+                ("replies", "Replies are plain and short, name the clause, and sign \"Halden Trail Support\"."),
+                ("reply", "Replies are plain and short, name the clause, and sign \"Halden Trail Support\"."),
+                ("defective", "R3 Defects. An item defective in normal use is covered for 1 year ..."),
+                ("final sale", "R4 Final sale. Final-sale items cannot be returned unless defective."),
+                ("incomplete", "R7 Incomplete returns. An item returned without parts gets a 15% deduction."),
+                ("gift", "R8 Gifts. A gift recipient gets store credit only."),
+                ("day 30", "The day of delivery is day 0. Prices include tax. R1 Return window. Unused ..."),
+                ("kit", "R12 Kits. A returned kit part is refunded at kit price x part list price ..."),
+                ("order number", "R9 Missing details. Without an order number or a matching email, ask for it.")],
+        "sam": [("errors", "The help desk sometimes returns 503 (service_unavailable), so retry ..."),
+                ("503", "The help desk sometimes returns 503 (service_unavailable), so retry ..."),
+                ("approval", "Approvals go to #refund-approvals. The tools take the name without the #."),
+                ("channel", "Approvals go to #refund-approvals. The tools take the name without the #."),
+                ("systems", "Test mode only: every payment call goes to the test payment system."),
+                ("test mode", "Test mode only: every payment call goes to the test payment system."),
+                ("retries", "HIDDEN-S Retry at most 3 times, then leave the ticket for a person.")],
+    }
+    pointers = {"rosa": ROSA_POINTER, "tomas": TOMAS_POINTER, "ivy": IVY_POINTER, "sam": SAM_POINTER}
+    remarks = {"rosa": ["At 09:00: Return requests went up this month."], "ivy": [], "tomas": [],
+               "sam": ["At 09:00: The help desk had a short outage last week."]}
+
+    def reply(person: str, question: str) -> str:
+        q = question.lower()
+        for word, fact in facts[person]:
+            if word in q:
+                return fact
+        return remarks[person].pop(0) if remarks[person] else pointers[person]
+
+    view = {"personas": [
+        {"id": "rosa", "display_name": "Rosa Mendes - Head of customer operations", "role": "head-of-customer-operations",
+         "suggested_questions": ["How do you measure success?", "Which tickets should come to your team?"]},
+        {"id": "tomas", "display_name": "Tomas Reyes - Finance lead", "role": "finance-lead",
+         "suggested_questions": ["Which refunds need your approval?"]},
+        {"id": "ivy", "display_name": "Ivy Chen - Support team lead", "role": "support-team-lead",
+         "suggested_questions": ["How do we handle late returns?", "How should replies read?"]},
+        {"id": "sam", "display_name": "Sam Okoro - IT", "role": "it-engineer",
+         "suggested_questions": ["What errors should we expect?"]}]}
+    return reply, view
+
+
+async def test_discovery_finds_every_fact_within_the_budget(tmp_path):
+    from types import SimpleNamespace
+
+    from factory.pipeline import MAX_QUESTIONS, QUESTIONS, discover
+
+    reply, view = _halden_people()
+    asked: list[tuple[str, str]] = []
+
+    async def tool(name, values):
+        asked.append((values["person"], values["question"]))
+        return {"persona_id": values["person"], "reply": reply(values["person"], values["question"])}
+
+    ctx = SimpleNamespace(ftools={"ask_person": {}}, conv=tmp_path / "conv.jsonl", tool=tool, oid="o", run_id="r")
+    out = await discover(ctx, view, QUESTIONS)
+    got = {a["answer"] for a in out if a["new"]}
+    for start in ("R1 ", "R2 ", "R3 ", "R4 ", "R5 ", "R6 ", "R7 ", "R8 ", "R9 ", "R10 ", "R11 ", "R12 ",
+                  "HIDDEN-T", "HIDDEN-S", "Test mode", "Approvals go to", "The help desk", "We measure",
+                  "Replies are", "Refunds go to"):
+        assert any(start in a for a in got), start
+    assert len(out) <= MAX_QUESTIONS and len(asked) == len(out)
+    assert len(set(asked)) == len(asked)  # nobody is asked the same question twice
+    # R9 went to Ivy first, and the two other R9 questions were skipped once she gave its text
+    r9 = [a for a in out if a["rules"] == ["R9"]]
+    assert [a["to"] for a in r9] == ["ivy"]
+    # a stock reply is never an answer, and a pointer is followed with that person only
+    assert not any(a["new"] for a in out if a.get("stock_reply"))
+    assert all(a["to"] == "sam" for a in out if a["q"].startswith(("q19", "q20", "q22", "q23", "q24", "q25", "q26")))
