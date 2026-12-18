@@ -1,0 +1,15 @@
+# The harness and the apps it builds (they run as processes in the same image). Versions pinned to the ones
+# the interim runs used (.venv, 18 Dec 2026).
+mcp==2.3.0
+starlette==1.10.0
+uvicorn==0.57.0
+httpx==0.29.0
+pydantic==2.14.4
+PyYAML==6.0.5
+anyio==4.16.0
+sse-starlette==4.0.0
+# the Halden app's message reader calls Gemini through this SDK (Phase 4 moves readers onto factory/models.py)
+google-genai==3.9.0
+# the gate runs each product's own tests inside the image
+pytest==9.2.0
+pytest-asyncio==1.5.0

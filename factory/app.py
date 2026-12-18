@@ -16,6 +16,7 @@ from factory import logs
 from factory.auth import SignatureGuard
 from factory.config import HARNESS_NAME, HARNESS_VERSION, Settings, load_settings
 from factory.frontdoor import Dispatch, Factory, Pipeline, build_mcp
+from factory.models import ModelHub
 from factory.store import Store
 
 
@@ -23,7 +24,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
                pipeline: Pipeline | None = None, dispatch: Dispatch | None = None) -> tuple[Any, Factory]:
     settings = settings or load_settings()
     store = store or Store(settings.data_dir / "factory.sqlite3")
-    factory = Factory(settings, store, pipeline=pipeline, dispatch=dispatch)
+    # Every model call: committed log without prompts (ledger/model_calls.jsonl), prompts and answers in the
+    # git-ignored data/raw/model-io.jsonl, and the kill switch: create data/KILL to stop all model calls.
+    hub = ModelHub(settings.records_dir / "ledger" / "model_calls.jsonl", settings.data_dir / "raw" / "model-io.jsonl",
+                   kill_file=settings.data_dir / "KILL")
+    factory = Factory(settings, store, pipeline=pipeline, dispatch=dispatch, hub=hub)
     mcp = build_mcp(factory)
     # Stateless + plain JSON answers: every call stands alone, which suits a signed server-to-server
     # caller. Host checks are off because the public tunnel host varies; the signature guard is the lock.

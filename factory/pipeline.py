@@ -33,8 +33,11 @@ import yaml
 
 from factory import logs
 from factory.config import ROOT
+from factory.discovery import (MAX_QUESTIONS, answer_text, discover, hint_topics,  # noqa: F401 (re-exported)
+                               non_answer, rule_tags)
 from factory.frontdoor import Factory
-from factory.toolargs import ToolArgError, build_args, candidates, people_of, resolve, suggested_of
+from factory.models import new_stage_run_id, stage_run
+from factory.toolargs import ToolArgError, build_args, resolve
 from factory.world import WorldClient, WorldError
 
 TEMPLATE = ROOT / "product_template"
@@ -127,38 +130,6 @@ CHANGE_QUESTIONS: list[tuple[str, str, list[str], str]] = [
     ("c03", "ivy,tomas,support", ["R2"], "For the holiday change: does the 10% late-return bonus also apply to gift store credit?"),
     ("c04", "rosa,ivy,operations", ["R1"], "For the holiday change: do tickets opened before the change keep the old rules?"),
 ]
-MAX_QUESTIONS = 60  # the world's limit per order
-MAX_PEOPLE_PER_TOPIC = 3
-MAX_HINTS_PER_PERSON = 6
-
-TIMED_REMARK = re.compile(r"^\s*at \d{1,2}:\d{2}\b", re.I)  # "At 09:00: Return requests went up ..."
-ASK_ME_ABOUT = re.compile(r"\bask me about (.+?)(?:\s+and i'?ll\b.*|[.!?]\s*$|$)", re.I)
-RULE_TAG = re.compile(r"(?:^|[.!?]\s+)(R\d{1,2})\s+[A-Z]")  # "R9 Missing details. ..." opens a rule's text
-
-
-def non_answer(text: str) -> bool:
-    """A stock reply that holds no fact: a pointer ("Ask me about X or Y") or a timed remark."""
-    return bool(TIMED_REMARK.match(text) or re.search(r"\bask me about\b", text, re.I))
-
-
-def hint_topics(text: str) -> list[str]:
-    """The topics in "Ask me about approvals, limits, fees or repeat refunds and I'll ...", in order."""
-    m = ASK_ME_ABOUT.search(text)
-    if not m:
-        return []
-    out = []
-    for part in re.split(r",\s*|\s+or\s+|\s+and\s+", m.group(1).strip().rstrip(".!?")):
-        part = re.sub(r"^(our|my)\s+", "your ", part.strip(), flags=re.I)
-        if part and not re.search(r"\b(specific|anything|any)\b", part, re.I):
-            out.append(part)
-    return out
-
-
-def rule_tags(text: str) -> set[str]:
-    """Rules whose text an answer gives ("R2 Late returns. ..."), not ones it only mentions ("unless R3 applies")."""
-    return set(RULE_TAG.findall(text))
-
-
 # -- small helpers ----------------------------------------------------------------------------------
 
 def free_port(start: int = 9101) -> int:
@@ -170,16 +141,6 @@ def free_port(start: int = 9101) -> int:
             except OSError:
                 continue
     raise RuntimeError("no free port for the app")
-
-
-def answer_text(raw: Any) -> str:
-    if isinstance(raw, str):
-        return raw
-    if isinstance(raw, dict):
-        for k in ("answer", "reply", "response", "text", "message", "content"):
-            if isinstance(raw.get(k), str):
-                return raw[k]
-    return json.dumps(raw, default=str)
 
 
 async def run_cmd(args: list[str], cwd: Path, timeout: float = 300.0, env: dict[str, str] | None = None) -> tuple[int, str]:
@@ -226,10 +187,21 @@ class Ctx:
         self.store.set_order(self.oid, state=state, stage=stage, note=note[:500], release=release)
 
     def ledger_row(self, stage: str, started: float, outcome: str, **kw: Any) -> None:
+        """One row per stage run. Model, tokens and cost are the SUM of the stage run's calls as the model hub
+        logged them (ledger/model_calls.jsonl, same stage_run_id), so every figure adds up."""
+        sid = kw.pop("stage_run_id", None)
+        usage = self.f.hub.usage_of(sid) if (sid and self.f.hub is not None) else None
+        model = kw.pop("model", "none")
+        tokens_in, tokens_out, cost = kw.pop("tokens_in", 0), kw.pop("tokens_out", 0), kw.pop("cost_usd", 0.0)
+        calls = unpriced = 0
+        if usage and usage["calls"]:
+            model, calls, unpriced = "+".join(usage["models"]), usage["calls"], usage["unpriced_calls"]
+            tokens_in, tokens_out, cost = usage["tokens_in"], usage["tokens_out"], usage["cost_usd"]
         logs.append(self.ledger, {"run_id": self.run_id, "order_id": self.oid, "product": self.pid, "stage": stage,
-                                  "attempt": kw.pop("attempt", 1), "harness": "direct",
-                                  "model": kw.pop("model", "none"), "tokens_in": kw.pop("tokens_in", 0),
-                                  "tokens_out": kw.pop("tokens_out", 0), "cost_usd": kw.pop("cost_usd", 0.0),
+                                  "stage_run_id": sid, "attempt": kw.pop("attempt", 1),
+                                  "harness": kw.pop("harness", "direct"), "model": model, "model_calls": calls,
+                                  "tokens_in": tokens_in, "tokens_out": tokens_out, "cost_usd": cost,
+                                  "unpriced_calls": unpriced, "model_source": self.f.hub.source if self.f.hub else None,
                                   "wall_s": round(time.time() - started, 2), "outcome": outcome, **kw})
 
     async def tool(self, want: str, values: dict[str, Any], retry: bool = True) -> Any:
@@ -242,14 +214,19 @@ class Ctx:
         return await self.fworld.call(name, args, retry=retry)
 
     async def stage(self, name: str, state: str, work: Any, **ledger: Any) -> Any:
+        """Run one stage under its own stage-run id: every model call inside it (and in tasks it starts) is
+        tagged with that id, and its ledger row sums them."""
         self.status(state, name, f"{name}: working")
         started = time.time()
-        try:
-            out = await work()
-        except Exception as exc:
-            self.ledger_row(name, started, f"error: {type(exc).__name__}: {str(exc)[:300]}", **ledger)
-            raise
-        self.ledger_row(name, started, "ok", **ledger)
+        sid = new_stage_run_id(self.oid, name, ledger.get("attempt", 1))
+        with stage_run(sid):
+            try:
+                out = await work()
+            except Exception as exc:
+                self.ledger_row(name, started, f"error: {type(exc).__name__}: {str(exc)[:300]}", stage_run_id=sid,
+                                **ledger)
+                raise
+        self.ledger_row(name, started, "ok", stage_run_id=sid, **ledger)
         return out
 
     async def close(self) -> None:
@@ -283,83 +260,6 @@ async def learn_world(ctx: Ctx) -> dict[str, Any]:
     (ctx.home / "view.json").write_text(json.dumps(logs.redact(view), indent=1, default=str), encoding="utf-8")
     return {"factory_tools": sorted(ctx.ftools), "app_tools": [t["name"] for t in app_tools], "view": view,
             "app_tools_full": app_tools}
-
-
-async def discover(ctx: Ctx, view: Any, questions: list[tuple[str, str, list[str], str]],
-                   max_questions: int = MAX_QUESTIONS, skip_known: bool = True) -> list[dict[str, Any]]:
-    """Real ask_person questions, one topic each, to the person who owns the topic. All logged.
-
-    The people's own suggested questions (from `view`) go first, to that person only. An answer counts as
-    new only if nobody has said it before and it is not a stock reply (`non_answer`); otherwise the topic
-    goes to the next person. A stock "Ask me about X, Y or Z" is followed: each topic becomes a question
-    to that person, asked next. A question about rules whose text we already have is skipped, so it costs
-    nothing from the budget (not for a change order, whose questions ask how a known rule changes).
-    """
-    if not resolve("ask_person", list(ctx.ftools)):
-        logs.append(ctx.conv, {"event": "no_ask_person_tool", "tools": sorted(ctx.ftools)})
-        return []
-    people = people_of(view)
-    queue = [(f"s{i + 1:02d}", f"={pid}", [], text) for i, (pid, text) in enumerate(suggested_of(view))]
-    queue += list(questions)
-    heard: set[str] = set()       # every answer so far, from anyone
-    disclosed: set[str] = set()   # rule ids whose text an answer gave
-    asked: set[tuple[str, str]] = set()
-    hints: dict[str, list[str]] = {}
-    out: list[dict[str, Any]] = []
-    n_hint = 0
-    while queue:
-        qid, who, rules, text = queue.pop(0)
-        if skip_known and rules and all(re.fullmatch(r"R\d+", r) for r in rules) and set(rules) <= disclosed:
-            logs.append(ctx.conv, {"event": "skipped", "q": qid, "rules": rules, "why": "rule text already given"})
-            continue
-        only = who.startswith("=")
-        names = [t for t in who.lstrip("=").split(",") if t.strip()]
-        people_to_ask = candidates(people, who.lstrip("="))[:len(names) if only else MAX_PEOPLE_PER_TOPIC]
-        tries = 0
-        for label, pid in people_to_ask:
-            norm = " ".join(text.lower().split())
-            if (pid, norm) in asked:
-                continue
-            if len(out) >= max_questions:
-                logs.append(ctx.conv, {"event": "question_budget_spent", "asked": len(out)})
-                return out
-            asked.add((pid, norm))
-            rec: dict[str, Any] = {"q": qid if tries == 0 else f"{qid}{'bcd'[tries - 1]}", "to": label,
-                                   "person_id": pid, "rules": rules, "question": text, "asked_at": time.time()}
-            tries += 1
-            new_hints: list[str] = []
-            try:
-                raw = await ctx.tool("ask_person", {"person": pid, "question": text, "order_id": ctx.oid,
-                                                    "run_id": ctx.run_id})
-                answer = answer_text(raw)
-                key = " ".join(answer.lower().split())
-                stock = non_answer(answer)
-                rec.update(answer=answer, raw=logs.redact(raw), ok=True, new=not stock and key not in heard,
-                           stock_reply=stock)
-                heard.add(key)
-                if rec["new"]:
-                    disclosed |= rule_tags(answer)
-                for topic in hint_topics(answer):
-                    seen = hints.setdefault(pid, [])
-                    if topic.lower() not in seen and len(seen) < MAX_HINTS_PER_PERSON:
-                        seen.append(topic.lower())
-                        new_hints.append(topic)
-            except (WorldError, ToolArgError) as exc:
-                rec.update(answer=None, error=str(exc)[:500], ok=False, new=False)
-            rec["answered_at"] = time.time()
-            if new_hints:
-                rec["hints"] = new_hints
-            logs.append(ctx.conv, rec)
-            out.append(rec)
-            if new_hints:  # the person told us what they know: ask that next, to them only
-                follow = []
-                for topic in new_hints:
-                    n_hint += 1
-                    follow.append((f"h{n_hint:02d}", f"={pid}", [], f"What should we know about {topic}?"))
-                queue[:0] = follow
-            if rec["new"]:
-                break
-    return out
 
 
 def make_mold(answers: list[dict[str, Any]], order: dict[str, Any]) -> dict[str, Any]:

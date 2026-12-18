@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from factory import logs
 from factory.config import HARNESS_NAME, HARNESS_VERSION, Settings
+from factory.models import ModelHub
 from factory.store import Store
 
 # What the stage loop can route to. Wednesday: a template build (no coding agent) and Gemini for
@@ -75,9 +76,10 @@ class Factory:
     """Everything the front door's tools need, in one place."""
 
     def __init__(self, settings: Settings, store: Store, pipeline: Pipeline | None = None,
-                 dispatch: Dispatch | None = None, models: list[str] | None = None) -> None:
+                 dispatch: Dispatch | None = None, models: list[str] | None = None, hub: ModelHub | None = None) -> None:
         self.settings, self.store = settings, store
         self.pipeline, self.dispatch = pipeline, dispatch
+        self.hub = hub  # every model call goes through it (factory/models.py)
         self.models = models or [settings.gemini_model]
         self.tasks: set[asyncio.Task[Any]] = set()
         self.inflight: dict[str, asyncio.Future[DeliverOut]] = {}
@@ -103,8 +105,9 @@ class Factory:
 
     # -- tools ----------------------------------------------------------------------------------
     def describe(self) -> DescribeOut:
+        models = self.hub.describe_models() if self.hub is not None else self.models
         return DescribeOut(contract_version="1", name=HARNESS_NAME, version=HARNESS_VERSION,
-                           repo_url=self.settings.repo_url, harnesses=HARNESSES, models=self.models)
+                           repo_url=self.settings.repo_url, harnesses=HARNESSES, models=models)
 
     def submit_order(self, order: dict[str, Any]) -> SubmitOrderOut:
         first = self.store.order_answer(order["order_id"])
@@ -135,6 +138,12 @@ class Factory:
             return SubmitOrderOut(**(self.store.order_answer(order["order_id"]) or answer.model_dump()))
         self.store.save_order_answer(order["order_id"], answer.model_dump())
         logs.append(self.settings.data_dir / "raw" / "orders.jsonl", {"event": "accepted", "order": logs.redact(order)})
+        if self.hub is not None:  # an order's model_gateway (metered by Sim Hours) wins over our own keys
+            self.hub.configure(gateway=order.get("model_gateway"), run_id=order.get("run_id"))
+            logs.append(self.settings.data_dir / "raw" / "orders.jsonl",
+                        {"event": "model_source", "order_id": order["order_id"], "source": self.hub.source,
+                         "endpoints": [e.name for e in self.hub.endpoints], "budget": self.hub.budget,
+                         "gateway_fields": sorted(logs.redact(order.get("model_gateway") or {}))})
         if self.pipeline is not None:
             self.spawn(self.pipeline(self, order), f"pipeline:{order['order_id']}")
         return answer

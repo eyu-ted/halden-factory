@@ -1,0 +1,16 @@
+# Never in the image: secrets, local state, run records, caches.
+.env
+.env.*
+!.env.example
+.git
+.venv
+data/
+workspace/
+ledger/
+conversations/
+deliveries/
+**/__pycache__
+**/.pytest_cache
+*.pyc
+*.sqlite3*
+*.log

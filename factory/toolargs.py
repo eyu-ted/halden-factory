@@ -171,12 +171,12 @@ ROLE_WORDS = {
 }
 
 
-def candidates(people: list[dict[str, str]], who: str) -> list[tuple[str, str]]:
+def candidates(people: list[dict[str, str]], who: str, others: bool = True) -> list[tuple[str, str]]:
     """The people to ask about one topic, best first, as (label, world id).
 
     `who` is a comma list of first names and role words ("tomas,ivy,finance"). A name we do not find in
     `view` is still tried by name (the world may know it). People `view` lists but `who` does not name come
-    last, so a topic can reach someone new.
+    last, so a topic can reach someone new (others=False leaves them out).
     """
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -194,7 +194,7 @@ def candidates(people: list[dict[str, str]], who: str) -> list[tuple[str, str]]:
                     add(ascii_lower(p["name"]).split()[0] if p.get("name") else p["id"], p["id"])
         else:
             add(token, person_id(people, token))
-    for p in people:
+    for p in people if others else []:
         add(ascii_lower(p["name"]).split()[0] if p.get("name") else p["id"], p["id"])
     return out
 
