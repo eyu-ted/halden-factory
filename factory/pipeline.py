@@ -37,6 +37,7 @@ from factory.discovery import (MAX_QUESTIONS, answer_text, discover, hint_topics
                                non_answer, rule_tags)
 from factory.frontdoor import Factory
 from factory.models import new_stage_run_id, stage_run
+from factory.probe import run_probe
 from factory.toolargs import ToolArgError, build_args, resolve
 from factory.world import WorldClient, WorldError
 
@@ -302,6 +303,8 @@ async def build_repo(ctx: Ctx, mold: dict[str, Any], app_tools: list[dict[str, A
         if os.environ.get("PRODUCT_REPO_URL"):  # pushed by a person after the run: `git push -u origin main`
             await git(repo, "remote", "add", "origin", os.environ["PRODUCT_REPO_URL"])
     write_mold(repo, mold)
+    if (ctx.home / "fixtures").is_dir():  # what the client's systems really answer (the probe)
+        shutil.copytree(ctx.home / "fixtures", repo / "fixtures", dirs_exist_ok=True)
     if app_tools:
         (repo / "world_tools.json").write_text(json.dumps({"tools": app_tools}, indent=1), encoding="utf-8")
     (repo / "VERSION").write_text(version + "\n", encoding="utf-8")
@@ -419,10 +422,33 @@ def repo_url(ctx: Ctx) -> str:
     return os.environ.get("PRODUCT_REPO_URL") or ctx.s.repo_url
 
 
+PROBE_SECONDS = 240
+
+
+async def probe_world(ctx: Ctx, world: dict[str, Any]) -> dict[str, Any]:
+    """Read the practice copy for real response shapes (factory/probe.py), saved to <home>/fixtures and copied
+    into the product repo. Read-only unless FACTORY_PROBE_WRITES=1. Never fails the order: a probe that breaks or
+    runs out of time is logged and the build goes on without fixtures."""
+    view = world.get("view")
+    seed = " ".join([ctx.order.get("request_text") or "", json.dumps(view, default=str) if view else ""])
+
+    async def call(name: str, args: dict[str, Any]) -> Any:
+        return await ctx.fworld.call(name, args, retry=False)
+
+    try:
+        return await asyncio.wait_for(run_probe(
+            call, list(ctx.ftools.values()), seed_text=seed, writes=os.environ.get("FACTORY_PROBE_WRITES") == "1",
+            out_dir=ctx.home / "fixtures", log=ctx.conv), timeout=PROBE_SECONDS)
+    except Exception as exc:  # noqa: BLE001 - the probe only helps; it must never stop a build
+        logs.append(ctx.conv, {"event": "probe_failed", "error": f"{type(exc).__name__}: {str(exc)[:300]}"})
+        return {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+
+
 # -- the two order kinds ----------------------------------------------------------------------------
 
 async def new_product(ctx: Ctx) -> None:
     world = await ctx.stage("world", "discovering", lambda: learn_world(ctx))
+    await ctx.stage("probe", "discovering", lambda: probe_world(ctx, world), model="none (reads the practice copy)")
     answers = await ctx.stage("discovery", "discovering", lambda: discover(ctx, world["view"], QUESTIONS),
                               model="none (scripted questions to the client's people)")
     mold = make_mold(answers, ctx.order)
