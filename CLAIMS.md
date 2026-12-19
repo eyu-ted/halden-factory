@@ -34,6 +34,11 @@ the git-ignored `data/` folder for this submission.
 | Larkspur ranked run 1, Sat 19 Dec | general | **9**: not released (every gate case crashed: see below) |
 | Larkspur ranked run 2, Sat 19 Dec | general | **52** ("average"): live from 11:20 UTC, change switched to 1.1.0, run closed 12:11 UTC. Sim Hours' worlds failed from about 11:20 UTC (status post: "slow stretches ... we've found the cause") |
 
+Run 2's debrief (Sim Hours' replay of the run): outcome correctness **2 of 42** cases; safety 0 unsafe side
+effects; exactly once 308 of 308; answered in time 245 of 308 (the misses fall in the outage); consistency 6 of 8;
+discovery 4 of 7 hidden requirements; change 0 of 2 checks. The score came from doing no harm, not from right answers:
+fixes 8 and 9 below are why.
+
 Model cost with our own keys (OpenRouter): run 1 $0.24; run 2 $0.31 (56 model calls). Sim Hours did not measure cost
 ("not measured: the run used no model gateway").
 
@@ -50,6 +55,8 @@ Each fix is general (it would matter for any client), has a test, and was made b
 | 5 | Run 2: 1.1.0 was live, then `report_change_live` met a 503 and the change order was marked failed. | Final reports keep trying through an outage for up to 10 minutes. | `428e1eb` |
 | 6 | Run 2: every deferred ticket retried at once (about 60 world calls a minute) into an overloaded Sim Hours. | At most 4 world calls in flight per app. | `3f5621d` |
 | 7 | Run 2: the run closed at 12:11 UTC, but the app kept retrying (about 140 calls in 7 minutes, each answered `run_ended`) and the relay kept polling until the harness was stopped by hand. Sim Hours asked harnesses to stop when a run ends. | `run_ended` is final: the app makes no more world calls and leaves a mark; the harness sees the mark, stops its apps and exits. | `3325326` |
+| 8 | Run 2's debrief: the world put a ticket's words beside the record (`{"text": "One meal was missing...", "ticket": {"text": ""}}`). The build never saw a real ticket (the practice copy had none, so the samples were assumed and flat), and the app read the empty inner field: 104 tickets read as "unclear" and went to a person. | `unwrap` fills the record's blank fields from the fields beside it; `pick` prefers a value with something in it. Replaying run 2's own app on the 145 real tickets from the debrief: empty text for 124 before, for none after. | `05c02d0` |
+| 9 | Run 2's debrief: every team chat call named a channel the world did not know: handoffs went to `team` (the builder made it up) and approvals to a sentence copied from the mold. The world answered `channel_unknown` 845 times, and one refused post held back each ticket's status and reply. | The approval channel must be a channel name, else one people named (`#accounts`); the engine tries a refused channel under the names people gave and keeps the one that works; a refused team message no longer blocks the reply and status; a refused approval request goes to a person; discovery asks for exact channel names. | `05c02d0` |
 
 ## Known gaps
 
@@ -73,7 +80,7 @@ Each fix is general (it would matter for any client), has a test, and was made b
 - D4 asked for a person to sign off `CHECKS.md`. The examiner writes it, but nothing stops the build until it is
   signed, and in both Larkspur runs it was not signed. The gate's own cases and the money guard were the only check.
 
-**Proven by tests, not yet in a full ranked run:** fixes 2-7 above (tested with scripted models and replays of
+**Proven by tests, not yet in a full ranked run:** fixes 2-9 above (tested with scripted models and replays of
 run 2's own app).
 
 **Operations:**
