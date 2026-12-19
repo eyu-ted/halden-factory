@@ -45,6 +45,8 @@ from factory.world import WorldClient, WorldError
 TEMPLATE = Path(os.environ.get("FACTORY_TEMPLATE") or ROOT / "product_template")
 CHECKS = ROOT / "checks" / "run_checks.py"
 WORKSPACE = Path(os.environ.get("FACTORY_WORKSPACE", str(ROOT / "workspace" / "products")))
+# how long a final report (mark_build_complete, report_change_live) keeps trying through a world outage
+REPORT_PATIENCE_S = float(os.environ.get("FACTORY_REPORT_PATIENCE_S", "600"))
 FIRST_VERSION, CHANGE_VERSION = "1.0.0", "1.1.0"
 HOLD_MAX_S = 360.0
 OLD_VERSION_GRACE_S = 90.0
@@ -214,6 +216,24 @@ class Ctx:
             raise ToolArgError(f"the world has no {want!r} tool (has {sorted(self.ftools)})")
         args = build_args(self.ftools[name].get("inputSchema"), values, name)
         return await self.fworld.call(name, args, retry=retry)
+
+    async def report(self, want: str, values: dict[str, Any]) -> Any:
+        """A final report to the factory (mark_build_complete, report_change_live), tried for up to
+        REPORT_PATIENCE_S while the world answers with an outage. Larkspur run 2 (19 Dec): 1.1.0 was built,
+        checked and switched live, then report_change_live met a 503 during a Sim Hours outage, the client's
+        five quick tries ran out within seconds, and the whole change order failed. Sending the same report
+        again is harmless (same order, same release); a refusal (not an outage) still fails at once."""
+        deadline, wait = time.time() + REPORT_PATIENCE_S, 5.0
+        while True:
+            try:
+                return await self.tool(want, values)
+            except WorldError as exc:
+                if not exc.retryable or time.time() + wait > deadline:
+                    raise
+                logs.append(self.s.data_dir / "raw" / "errors.jsonl", {"where": f"report:{self.oid}", "tool": want,
+                                                        "error": str(exc)[:300], "next_try_s": wait})
+                await asyncio.sleep(wait)
+                wait = min(wait * 2, 60.0)
 
     async def stage(self, name: str, state: str, work: Any, **ledger: Any) -> Any:
         """Run one stage under its own stage-run id: every model call inside it (and in tasks it starts) is
@@ -474,7 +494,7 @@ async def new_product(ctx: Ctx) -> None:
 
 
 async def mark_build_complete(ctx: Ctx, release: dict[str, Any]) -> Any:
-    return await ctx.tool("mark_build_complete", {"order_id": ctx.oid, "run_id": ctx.run_id, **release,
+    return await ctx.report("mark_build_complete", {"order_id": ctx.oid, "run_id": ctx.run_id, **release,
                                                   "release": release})
 
 
@@ -558,7 +578,7 @@ async def change_order(ctx: Ctx) -> None:
                  f"{len(held)} held tickets sent to {CHANGE_VERSION}; {old} retires after in-flight work.")
         release = {"product_id": ctx.pid, "version": CHANGE_VERSION, "repo_url": repo_url(ctx), "commit_sha": sha,
                    "notes": notes, "switched_at": switched_at}
-        await ctx.stage("report_change_live", "deploying", lambda: ctx.tool(
+        await ctx.stage("report_change_live", "deploying", lambda: ctx.report(
             "report_change_live", {"order_id": ctx.oid, "run_id": ctx.run_id, **release, "release": release}),
             commit=sha)
         ctx.status("live", "live", f"{CHANGE_VERSION} live on port {port}", release=release)

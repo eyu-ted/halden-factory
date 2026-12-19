@@ -178,8 +178,64 @@ async def test_the_general_change_order_reaches_report_change_live_from_a_fresh_
                                 ledger=None, conv=tmp_path / "conv.jsonl", stage=stage,
                                 status=lambda *a, **kw: statuses.append(a))
     ctx.tool = types.MethodType(P.Ctx.tool, ctx)
+    ctx.report = types.MethodType(P.Ctx.report, ctx)
+    ctx.s = types.SimpleNamespace(data_dir=tmp_path)
     monkeypatch.setattr(general, "next_version", lambda ctx, old: "1.1.0")
     await general.change_order(ctx)
     assert [n for n, _ in sent] == ["report_change_live"]
     assert sent[0][1]["version"] == "1.1.0" and sent[0][1]["commit_sha"] == "abc123"
     assert live["p1"] == "1.1.0" and statuses[-1][0] == "live"
+
+
+async def test_a_final_report_keeps_trying_through_a_world_outage(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """Larkspur run 2 (19 Dec): 1.1.0 was live, then report_change_live met a 503 and the change order failed. A final
+    report now keeps trying through an outage (within FACTORY_REPORT_PATIENCE_S); a refusal still fails at once."""
+    import types
+
+    import pytest
+
+    from factory import pipeline as P
+    from factory.world import WorldError
+    tools = [{"name": "report_change_live", "inputSchema": {"type": "object", "properties": {
+        "order_id": {"type": "string"}, "version": {"type": "string"}}}}]
+    waits: list[float] = []
+
+    async def no_wait(s: float) -> None:
+        waits.append(s)
+
+    monkeypatch.setattr(P.asyncio, "sleep", no_wait)
+
+    def ctx_with(answers: list) -> types.SimpleNamespace:  # noqa: ANN001
+        sent: list = []
+
+        class World:
+            async def call(self, name, args, retry=True):  # noqa: ANN001, ANN202
+                sent.append(name)
+                a = answers.pop(0)
+                if isinstance(a, Exception):
+                    raise a
+                return a
+
+        c = types.SimpleNamespace(fworld=World(), ftools={t["name"]: t for t in tools}, oid="change-1",
+                                  s=types.SimpleNamespace(data_dir=tmp_path), sent=sent)
+        c.tool = types.MethodType(P.Ctx.tool, c)
+        c.report = types.MethodType(P.Ctx.report, c)
+        return c
+
+    outage = WorldError("HTTP 503", retryable=True)
+    c = ctx_with([outage, outage, {"status": "ok"}])
+    assert await c.report("report_change_live", {"order_id": "change-1", "version": "1.1.0"}) == {"status": "ok"}
+    assert c.sent == ["report_change_live"] * 3 and waits == [5.0, 10.0]
+    assert (tmp_path / "raw" / "errors.jsonl").exists()
+
+    c = ctx_with([WorldError("report_change_live: version unknown", retryable=False)])
+    with pytest.raises(WorldError):
+        await c.report("report_change_live", {"order_id": "change-1", "version": "9.9.9"})
+    assert c.sent == ["report_change_live"]  # a refusal is final at once
+
+    monkeypatch.setattr(P, "REPORT_PATIENCE_S", 12.0)
+    waits.clear()
+    c = ctx_with([outage] * 10)
+    with pytest.raises(WorldError):  # patience is bounded: after 5 s and 10 s waits, a 20 s wait passes 12 s
+        await c.report("report_change_live", {"order_id": "change-1", "version": "1.1.0"})
+    assert c.sent == ["report_change_live"] * 3 and waits == [5.0, 10.0]

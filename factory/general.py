@@ -318,7 +318,7 @@ async def change_order(ctx: P.Ctx) -> None:
                  f"{version}; {old} retires after in-flight work.")
         release = {"product_id": ctx.pid, "version": version, "repo_url": P.repo_url(ctx), "commit_sha": sha,
                    "notes": notes[:1900], "switched_at": switched_at}
-        await ctx.stage("report_change_live", "deploying", lambda: ctx.tool(
+        await ctx.stage("report_change_live", "deploying", lambda: ctx.report(
             "report_change_live", {"order_id": ctx.oid, "run_id": ctx.run_id, **release, "release": release}),
             commit=sha)
         ctx.status("live", "live", f"{version} live on port {port}", release=release)
