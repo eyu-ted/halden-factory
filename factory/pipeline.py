@@ -41,7 +41,8 @@ from factory.probe import run_probe
 from factory.toolargs import ToolArgError, build_args, resolve
 from factory.world import WorldClient, WorldError
 
-TEMPLATE = ROOT / "product_template"
+# the proven Halden desk by default; FACTORY_TEMPLATE points a rehearsal at another (e.g. examples/halden_on_chassis)
+TEMPLATE = Path(os.environ.get("FACTORY_TEMPLATE") or ROOT / "product_template")
 CHECKS = ROOT / "checks" / "run_checks.py"
 WORKSPACE = Path(os.environ.get("FACTORY_WORKSPACE", str(ROOT / "workspace" / "products")))
 FIRST_VERSION, CHANGE_VERSION = "1.0.0", "1.1.0"
@@ -389,7 +390,8 @@ async def start_app(factory: Factory, product_id: str, version: str) -> int:
     log_dir.mkdir(parents=True, exist_ok=True)
     out = (log_dir / "server.log").open("ab")
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    proc = subprocess.Popen([sys.executable, "-m", "refund_desk.server"], cwd=str(folder),
+    module = spec.get("APP_MODULE", "refund_desk.server")  # the general path's products: app.chassis.server
+    proc = subprocess.Popen([sys.executable, "-m", module], cwd=str(folder),
                             env={**os.environ, **spec}, stdout=out, stderr=subprocess.STDOUT, creationflags=flags)
     factory.procs[(product_id, version)] = proc
     factory.store.upsert_version(product_id, version, port=port, pid=proc.pid)
@@ -508,6 +510,19 @@ def change_params(text: str, at: str | None) -> dict[str, Any]:
             "bonus": bonus, "limit": f"{float(limit):.2f}", "found_in_text": found}
 
 
+async def load_ftools(ctx: Ctx) -> None:
+    """A change order is a new order with a fresh context: its factory tools (report_change_live ...) come from the
+    first order's saved list, or from the world. Rehearsal-6: the general path skipped this, built and checked the
+    change, then failed at the last step with "the world has no 'report_change_live' tool (has [])"."""
+    if ctx.ftools:
+        return
+    saved = ctx.home / "factory_tools.json"
+    if saved.exists():
+        ctx.ftools = {t["name"]: t for t in json.loads(saved.read_text(encoding="utf-8"))}
+    elif ctx.fworld is not None:
+        ctx.ftools = {t["name"]: t for t in await ctx.fworld.list_tools()}
+
+
 async def change_order(ctx: Ctx) -> None:
     old = ctx.store.live_version(ctx.pid)
     if old is None:
@@ -520,8 +535,7 @@ async def change_order(ctx: Ctx) -> None:
         logs.append(ctx.conv, {"event": "change_params", "params": params,
                                "request_text": (ctx.order.get("request_text") or "")[:2000]})
         if ctx.fworld is not None:
-            ctx.ftools = {t["name"]: t for t in json.loads((ctx.home / "factory_tools.json").read_text(encoding="utf-8"))} \
-                if (ctx.home / "factory_tools.json").exists() else {t["name"]: t for t in await ctx.fworld.list_tools()}
+            await load_ftools(ctx)
             view = json.loads((ctx.home / "view.json").read_text(encoding="utf-8")) if (ctx.home / "view.json").exists() else None
             # asked beside the build, never in its way: the switch does not wait for the answers
             questions = asyncio.get_running_loop().create_task(discover(ctx, view, CHANGE_QUESTIONS, skip_known=False))
@@ -606,10 +620,26 @@ async def hold_watchdog(ctx: Ctx, old: str) -> None:
         await drain(ctx, hold["queue"], old)
 
 
+def path_for(ctx: Ctx) -> str:
+    """general (any client, from the order alone) unless FACTORY_PATH=template (the proven Halden desk). A change
+    order follows the path its product was built on."""
+    want = os.environ.get("FACTORY_PATH", "general")
+    if ctx.kind == "change":
+        if (ctx.repo / "app" / "chassis").is_dir():
+            return "general"
+        if (ctx.repo / "refund_desk").is_dir():
+            return "template"
+    return "template" if want == "template" else "general"
+
+
 async def full_pipeline(factory: Factory, order: dict[str, Any]) -> None:
     ctx = Ctx(factory, order)
     try:
-        if ctx.kind == "change":
+        if path_for(ctx) == "general":
+            from factory import general
+            logs.append(ctx.conv, {"event": "path", "path": "general", "kind": ctx.kind})
+            await (general.change_order(ctx) if ctx.kind == "change" else general.new_product(ctx))
+        elif ctx.kind == "change":
             await change_order(ctx)
         else:
             await new_product(ctx)

@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TMP = Path(tempfile.mkdtemp(prefix="halden-rehearsal-"))
 os.environ.update(FACTORY_DATA_DIR=str(TMP / "data"), FACTORY_RECORDS_DIR=str(TMP / "records"),
                   FACTORY_WORKSPACE=str(TMP / "workspace"), FACTORY_PIPELINE="full", GEMINI_API_KEY="",
+                  FACTORY_PATH=os.environ.get("FACTORY_PATH", "template"),  # this rehearsal is the Halden template's
                   SIMHOURS_RELAY_KEY="", PRODUCT_REPO_URL="https://example.invalid/halden-refund-desk")
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))

@@ -123,7 +123,7 @@ def test_a_rule_nobody_stated_becomes_a_default_with_a_reason() -> None:
 def test_policy_params_flatten_rule_numbers() -> None:
     m = {"rules": [{"id": "R10", "params": [{"name": "Approval limit", "value": "250", "unit": "USD"}]}],
          "money": {"approval_limit": "$250"}}
-    assert moldlib.policy_params(m) == {"R10.approval_limit": "250", "approval_limit": "$250"}
+    assert moldlib.policy_params(m) == {"R10.approval_limit": "250", "approval_limit": "250"}  # a plain number
 
 
 def test_a_mentioned_rule_is_not_a_rule_and_numbers_must_come_from_the_sources() -> None:
@@ -332,3 +332,13 @@ async def test_without_ask_person_the_mold_comes_from_the_brief_only(tmp_path: P
     assert answers == [] and hub.server.steps == ["mold"]  # type: ignore[attr-defined]
     assert mold["rules"] == []  # every rule cited questions that were never asked
     assert any(d["id"] == "D-R10" for d in mold["defaults"])
+
+
+def test_the_mold_keeps_the_approval_limit_a_number_and_the_words_in_the_rule() -> None:
+    from factory.mold import money_of, policy_params
+    raw = {"approval_limit": "$250; a refund or credit above $250 needs approval, $250 exactly does not",
+           "approval_rule": "R10 Approval: above $250 waits.", "sources": ["s1"]}
+    m = money_of(raw)
+    assert m["approval_limit"] == "250" and "$250 exactly does not" in m["approval_rule"]
+    assert money_of({"approval_limit": "250"}) == {"approval_limit": "250"}
+    assert policy_params({"rules": [], "money": raw})["approval_limit"] == "250"

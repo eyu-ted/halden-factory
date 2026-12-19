@@ -166,10 +166,28 @@ async def test_rate_limits_and_outages_are_retried(tmp_path: Path) -> None:
 
 async def test_a_hard_error_is_not_retried_and_is_logged(tmp_path: Path) -> None:
     s = Script([httpx.Response(401, text="bad key")])
-    h = hub(tmp_path, s)
+    h = hub(tmp_path, s, env={"NVIDIA_API_KEY": "n-key", "NVIDIA_RPM": "0"})  # one model: nobody to fail over to
     with pytest.raises(ModelError, match="HTTP 401"):
         await h.chat("cheap", "x")
     assert len(s.requests) == 1 and calls(tmp_path)[0]["ok"] is False
+
+
+async def test_a_model_that_gives_up_fails_over_to_the_other_source(tmp_path: Path) -> None:
+    s = Script([httpx.Response(401, text="bad key"), openai_ok("fine")])
+    h = hub(tmp_path, s)
+    r = await h.chat("cheap", "x")  # cheap = Nemotron here; its key is refused, Gemini answers
+    assert r.text == "fine" and r.model.startswith("gemini") and len(s.requests) == 2
+    log = [json.loads(x) for x in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    assert any(e["event"] == "failover" and e["to"].startswith("gemini") for e in log)
+
+
+async def test_the_budget_stops_every_model_no_failover(tmp_path: Path) -> None:
+    s = Script([])
+    h = hub(tmp_path, s)
+    h.budget, h.spent = 1.0, 1.0
+    with pytest.raises(BudgetExceeded):
+        await h.chat("cheap", "x")
+    assert not s.requests
 
 
 async def test_unusable_json_gets_one_more_try(tmp_path: Path) -> None:
@@ -221,6 +239,24 @@ async def test_reasoning_effort_is_sent_and_dropped_when_refused(tmp_path: Path)
     assert r.text == "plain answer"  # thinking shown inline is not part of the answer
 
 
+async def test_openrouter_thinks_little_and_less_again_after_a_cut_off(tmp_path: Path) -> None:
+    """Haiku 5.5 on OpenRouter spent all 16,000 tokens of a build step thinking (measured 2026-12-18): its calls
+    carry reasoning as OpenRouter's object, low by default, and none after a cut-off."""
+    cut = httpx.Response(200, json={"choices": [{"message": {"content": None}, "finish_reason": "length"}],
+                                    "usage": {"prompt_tokens": 50, "completion_tokens": 4000}})
+    s = Script([cut, openai_ok("the code")])
+    env = {"OPENROUTER_API_KEY": "o-key", "OPENROUTER_MODELS": "anthropic/claude-haiku-5.5", "OPENROUTER_RPM": "0",
+           "MODEL_BUILDER": "anthropic/claude-haiku-5.5"}
+    h = hub(tmp_path, s, env)
+    r = await h.chat("builder", "x", max_tokens=4000)
+    assert r.text == "the code" and "reasoning_effort" not in s.body(0)
+    assert s.body(0)["reasoning"] == {"effort": "low"} and s.body(1)["reasoning"] == {"enabled": False}
+    assert s.body(1)["max_tokens"] == 16000
+    s.answers.append(openai_ok("more code"))
+    await h.chat("builder", "y", max_tokens=4000)
+    assert s.body(2)["reasoning"] == {"enabled": False}  # learnt: this model starts at no thinking now
+
+
 # -- guiderails -----------------------------------------------------------------------------------
 
 async def test_budget_stops_calls_once_spent(tmp_path: Path) -> None:
@@ -259,3 +295,84 @@ def test_families() -> None:
     assert [family_of(m) for m in ["claude-opus-5-5", "gpt-5-mini", "gemini-3.5-pro", "nvidia/nemotron-3.5-lightning-30b-a3b",
                                    "meta/llama-3.3-70b-instruct", "qwen3-coder"]] == [
         "anthropic", "openai", "google", "nvidia", "meta", "alibaba"]
+
+
+async def test_concurrent_calls_all_learn_a_refused_schema(tmp_path: Path) -> None:
+    """Five calls at once all refused for their schema: each sends again without it (none fails over or gives up)."""
+    import asyncio
+    refused = httpx.Response(400, text='{"error": "output_config.format.schema: Empty schema ({}) is not supported"}')
+    seen: list[bool] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        with_schema = (json.loads(request.content).get("response_format") or {}).get("type") == "json_schema"
+        seen.append(with_schema)
+        return refused if with_schema else openai_ok('{"line": "L1", "unused": true}')
+
+    h = ModelHub(tmp_path / "calls.jsonl", env={"NVIDIA_API_KEY": "n", "NVIDIA_RPM": "0"},
+                 transport=httpx.MockTransport(server))
+    got = await asyncio.gather(*(h.chat("builder", "x", schema=SCHEMA) for _ in range(5)))
+    assert all(r.data == {"line": "L1", "unused": True} for r in got)
+    assert 1 <= seen.count(True) <= 5 and seen.count(False) == 5  # every call answered, none gave up
+    # the race itself: a request built before another call learnt the quirk is still sent again without it
+    text = '{"error": "output_config.format.schema: Empty schema ({}) is not supported"}'
+    assert ModelHub._learn_quirk(text, {"no_json_schema"}, True, sent=set()) is True
+    assert ModelHub._learn_quirk(text, {"no_json_schema"}, True, sent={"no_json_schema"}) is False
+
+
+async def test_a_loose_schema_gets_json_mode_with_the_schema_in_the_prompt(tmp_path: Path) -> None:
+    """Strict structured output writes only declared keys (Gemini: "money": [{}]); open schemas go as JSON mode."""
+    s = Script([openai_ok('{"line": "L1", "unused": true}'), openai_ok('{"line": "L1", "unused": true}')])
+    h = hub(tmp_path, s)
+    await h.chat("examiner", "x", schema=SCHEMA, loose_schema=True)
+    await h.chat("examiner", "x", schema=SCHEMA)
+    assert s.body(0)["response_format"] == {"type": "json_object"} and '"unused"' in s.body(0)["messages"][0]["content"]
+    assert s.body(1)["response_format"]["type"] == "json_schema"
+
+
+async def test_json_cut_off_partway_gets_more_room_not_the_same_call(tmp_path: Path) -> None:
+    """The referee's JSON stopped partway (finish_reason length) 59 times in make-6/7 and was asked again the same way."""
+    cut = httpx.Response(200, json={"choices": [{"message": {"content": '{"line": "L1", "unus'},
+                                                 "finish_reason": "length"}],
+                                    "usage": {"prompt_tokens": 50, "completion_tokens": 1000}})
+    s = Script([cut, openai_ok('{"line": "L1", "unused": true}')])
+    r = await hub(tmp_path, s).chat("examiner", "x", schema=SCHEMA, max_tokens=1000)
+    assert r.data == {"line": "L1", "unused": True} and s.body(1)["max_tokens"] == 4000
+    assert "partway through the JSON" in calls(tmp_path)[0]["error"]
+
+
+async def test_a_content_filter_refusal_is_not_asked_again(tmp_path: Path) -> None:
+    """Haiku's filter cut the referee's JSON (finish_reason content_filter); the client asked the same thing again."""
+    refused = httpx.Response(200, json={"choices": [{"message": {"content": '{"work": "Delivered 2026-12-08, ret'},
+                                                     "finish_reason": "content_filter"}],
+                                        "usage": {"prompt_tokens": 50, "completion_tokens": 12}})
+    s = Script([refused, openai_ok('{"line": "L1", "unused": true}')])
+    r = await hub(tmp_path, s).chat("examiner", "x", schema=SCHEMA)
+    assert r.data == {"line": "L1", "unused": True}
+    assert s.body(1)["model"] != s.body(0)["model"]  # another model answered: the refused one was not asked again
+    assert "content filter" in calls(tmp_path)[0]["error"]
+
+
+async def test_a_schema_too_big_for_strict_decoding_goes_as_json_mode_for_that_call_only(tmp_path: Path) -> None:
+    """Haiku refused the mold's schema: "The compiled grammar is too large ... Simplify your tool schema"."""
+    big = httpx.Response(400, json={"error": {"message": "Provider returned error", "code": 400, "metadata": {
+        "raw": "invalid_request_error: The compiled grammar is too large, which would cause performance issues. "
+               "Simplify your tool schema"}}})
+    s = Script([big, openai_ok('{"line": "L1", "unused": true}'), openai_ok('{"line": "L2", "unused": false}')])
+    h = hub(tmp_path, s)
+    r = await h.chat("examiner", "x", schema=SCHEMA)
+    assert r.data == {"line": "L1", "unused": True}
+    assert s.body(0)["response_format"]["type"] == "json_schema"
+    assert s.body(1)["response_format"]["type"] == "json_object" and s.body(1)["model"] == s.body(0)["model"]
+    await h.chat("examiner", "y", schema=SCHEMA)
+    assert s.body(2)["response_format"]["type"] == "json_schema"  # the next call is strict again
+
+
+async def test_a_bare_list_answer_fills_the_schemas_one_list(tmp_path: Path) -> None:
+    """The examiner's schema is {"cases": [...]}; DeepSeek and Gemini answered the list alone (rehearsal-4)."""
+    cases = {"type": "object", "properties": {"cases": {"type": "array", "items": {"type": "object"}}},
+             "required": ["cases"]}
+    s = Script([openai_ok('[{"id": "R1-a"}, {"id": "R1-b"}]')])
+    r = await hub(tmp_path, s).chat("examiner", "x", schema=cases)
+    assert r.data == {"cases": [{"id": "R1-a"}, {"id": "R1-b"}]} and len(s.requests) == 1
+    from factory.models import fit_list
+    assert fit_list([1], SCHEMA) == [1]  # a schema without exactly one list field is left alone

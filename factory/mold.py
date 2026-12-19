@@ -183,6 +183,25 @@ def check_mold(mold: dict[str, Any], answered: set[str], docs: set[str] | None =
     return problems
 
 
+def first_amount(text: Any) -> str | None:
+    """The first amount in a phrase: "$250; above $250 needs approval" -> "250"."""
+    m = re.search(r"-?\d[\d,]*(?:\.\d+)?", str(text or ""))
+    return m.group(0).replace(",", "") if m else None
+
+
+def money_of(money: dict[str, Any]) -> dict[str, Any]:
+    """The money part with approval_limit as a plain number (the model sometimes writes the whole rule there,
+    seen in the general rehearsal); the words stay in approval_rule."""
+    out = dict(money)
+    raw = out.get("approval_limit")
+    num = first_amount(raw)
+    if raw not in (None, "") and num is not None and str(raw).strip() != num:
+        out["approval_limit"] = num
+        if str(raw) not in str(out.get("approval_rule") or ""):
+            out["approval_rule"] = f"{out.get('approval_rule') or ''} ({raw})".strip()
+    return out
+
+
 def policy_params(mold: dict[str, Any]) -> dict[str, str]:
     """Every rule's numbers as one flat map, "<rule id>.<param>": value (the policy's first version)."""
     out: dict[str, str] = {}
@@ -192,7 +211,7 @@ def policy_params(mold: dict[str, Any]) -> dict[str, str]:
             if name:
                 out[f"{rule['id']}.{name}"] = str(p.get("value", ""))
     if (mold.get("money") or {}).get("approval_limit"):
-        out.setdefault("approval_limit", str(mold["money"]["approval_limit"]))
+        out.setdefault("approval_limit", str(money_of(mold["money"])["approval_limit"]))
     return out
 
 
@@ -232,7 +251,7 @@ def assemble(model_mold: dict[str, Any], *, order: dict[str, Any], context: dict
         "request_kinds": model_mold.get("request_kinds", []),
         "rules": model_mold.get("rules", []),
         "defaults": model_mold.get("defaults", []),
-        "money": model_mold.get("money", {}),
+        "money": money_of(model_mold.get("money") or {}),
         "handoff": model_mold.get("handoff", {}),
         "replies": model_mold.get("replies", {}),
         "operations": model_mold.get("operations", []),

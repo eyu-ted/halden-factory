@@ -6,6 +6,11 @@ Where models come from (the first source present wins, so a run never mixes mete
   2. the sandbox: SIMHOURS_MODEL_OPENAI_BASE_URL / SIMHOURS_MODEL_ANTHROPIC_BASE_URL + SIMHOURS_MODEL_API_KEY,
      within SIMHOURS_BUDGET_USD.
   3. local free tiers: GEMINI_API_KEY (Google, through its OpenAI-compatible endpoint) and NVIDIA_API_KEY.
+     OPENROUTER_API_KEY joins them only with OPENROUTER_MODELS (a comma list of model ids). Those models are
+     opt-in: a role uses one only when MODEL_<ROLE> names it, so a strong-sounding paid model never takes a role
+     by itself (unless nothing else is offered). OpenRouter's models think as long as they like unless told
+     (Haiku 5.5 spent all 16,000 output tokens of a build step thinking): its calls carry
+     ``reasoning: {"effort": ...}``, low unless OPENROUTER_REASONING or the call says otherwise.
 
 Routing is by ROLE, not by model name, so the same code works whatever models a source offers:
   strong    planning, discovery, the mold, the build plan
@@ -51,9 +56,13 @@ except ImportError:  # pragma: no cover
 ROLES = ("strong", "cheap", "builder", "examiner", "reader")
 GEMINI_OPENAI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1"
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
+# Anthropic's strict decoding refuses a big schema ("The compiled grammar is too large ... Simplify your tool schema",
+# Haiku on the mold, rehearsal-4): that is this schema, not the model, so only this call goes as JSON mode
+GRAMMAR_TOO_BIG = re.compile(r"grammar is too large|simplify your (?:tool )?schema|schema is too (?:large|complex)", re.I)
 NOT_CHAT = re.compile(r"embed|rerank|tts|whisper|audio|image|dall-?e|moderation|guard|safety|reward|"
                       r"transcri|realtime|search|ocr|clip|vision-only|speech|veo|imagen|lyria", re.I)
 
@@ -99,6 +108,9 @@ class Endpoint:
     metered: bool = False  # Sim Hours meters it (gateway, sandbox)
     rpm: int = 0  # client-side pace, requests per minute; 0 = none
     models: tuple[str, ...] = ()  # models known up front; empty = ask the endpoint
+    opt_in: bool = False  # its models fill a role only when MODEL_<ROLE> names them (paid, our own key)
+    reasoning_object: bool = False  # sends reasoning as {"effort": ...} (OpenRouter), not reasoning_effort
+    reasoning_default: str | None = None  # the effort a call gets when it names none
 
 
 @dataclass(frozen=True)
@@ -106,6 +118,7 @@ class ModelInfo:
     id: str
     endpoint: str  # Endpoint.name
     family: str
+    opt_in: bool = False
 
 
 @dataclass
@@ -245,7 +258,24 @@ def endpoints_from_env(env: dict[str, str] | None = None) -> tuple[list[Endpoint
         local.append(Endpoint("nvidia", "openai", env.get("NVIDIA_URL", NVIDIA_URL), env["NVIDIA_API_KEY"],
                               family="nvidia", rpm=int(env.get("NVIDIA_RPM", "35")),
                               models=(env.get("NVIDIA_MODEL") or DEFAULT_NVIDIA_MODEL,)))
+    named = tuple(m.strip() for m in env.get("OPENROUTER_MODELS", "").split(",") if m.strip())
+    if env.get("OPENROUTER_API_KEY") and named:
+        local.append(Endpoint("openrouter", "openai", env.get("OPENROUTER_URL", OPENROUTER_URL).rstrip("/"),
+                              env["OPENROUTER_API_KEY"], rpm=int(env.get("OPENROUTER_RPM", "30")), models=named,
+                              opt_in=True, reasoning_object=True,
+                              reasoning_default=env.get("OPENROUTER_REASONING", "low") or None))
     return local, budget, "local"
+
+
+def less_thinking(reasoning: str | None) -> str:
+    """The effort for a retry after a model spent all its room thinking: low, then none."""
+    return "none" if reasoning in ("low", "minimal", "none") else "low"
+
+
+def failover_worth(exc: Exception) -> bool:
+    """A model that gave up (overloaded, down, rate limited, unusable answers) may be stood in for; a spent
+    budget or the kill switch stops every model."""
+    return not isinstance(exc, (BudgetExceeded, Killed))
 
 
 # -- JSON answers -------------------------------------------------------------------------------------
@@ -264,6 +294,17 @@ def parse_json(text: str) -> Any:
             except ValueError:
                 continue
     raise ValueError("no JSON value in the answer")
+
+
+def fit_list(data: Any, schema: dict[str, Any] | None) -> Any:
+    """A bare list where the schema wants {"cases": [...]} (its one array field) is that field: DeepSeek and Gemini
+    answered the examiner's cases as a plain list (rehearsal-4: "schema: $: missing 'cases'", "expected object,
+    got list"), and asking again did not change it."""
+    if not isinstance(data, list) or not isinstance(schema, dict) or schema.get("type") != "object":
+        return data
+    arrays = [k for k, v in (schema.get("properties") or {}).items() if isinstance(v, dict) and v.get("type") == "array"]
+    others = [k for k in schema.get("required") or [] if k not in arrays]
+    return {arrays[0]: data} if len(arrays) == 1 and not others else data
 
 
 def schema_errors(value: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
@@ -324,6 +365,7 @@ class ModelHub:
         self._pace: dict[str, list[float]] = {}
         self._pace_locks: dict[str, asyncio.Lock] = {}
         self._quirks: dict[str, set[str]] = {}  # model -> things its API refused (json_schema, temperature ...)
+        self._effort: dict[str, str] = {}  # model -> the effort it answers at, learnt from a cut-off while thinking
         self.usage: dict[str, dict[str, Any]] = {}
         self._log_lock = asyncio.Lock()
         self.configure()
@@ -386,7 +428,7 @@ class ModelHub:
                     if mid in seen or NOT_CHAT.search(mid):
                         continue
                     seen.add(mid)
-                    cat.append(ModelInfo(mid, ep.name, ep.family or family_of(mid)))
+                    cat.append(ModelInfo(mid, ep.name, ep.family or family_of(mid), ep.opt_in))
             self.catalog, self._catalog_ready = cat, True
             await self._log({"event": "catalog", "source": self.source, "models": [m.__dict__ for m in cat]})
             return cat
@@ -413,8 +455,10 @@ class ModelHub:
             for m in cat:
                 if m.id == override or f"{m.endpoint}:{m.id}" == override:
                     return m
-            raise ModelError(f"MODEL_{role.upper()}={override} is not offered (have {[m.id for m in cat]})")
-        ranked = sorted(cat, key=lambda m: (-strength(m.id), m.id))
+            # not offered by this source (an order's gateway, say): the automatic choice, never a failed run
+            self._override_missing = getattr(self, "_override_missing", set()) | {f"MODEL_{role.upper()}={override}"}
+        auto = [m for m in cat if not m.opt_in] or cat  # opt-in models only when named (or alone)
+        ranked = sorted(auto, key=lambda m: (-strength(m.id), m.id))
         if role in ("strong", "builder"):
             return ranked[0]
         if role in ("cheap", "reader"):
@@ -467,8 +511,12 @@ class ModelHub:
     # -- the call -------------------------------------------------------------------------------
     async def chat(self, role_or_model: str, messages: list[dict[str, Any]] | str, *, system: str | None = None,
                    schema: dict[str, Any] | None = None, temperature: float = 0.0, max_tokens: int = 4096,
-                   reasoning: str | None = None, purpose: str = "") -> Reply:
+                   reasoning: str | None = None, purpose: str = "", loose_schema: bool = False) -> Reply:
         """One answer from one model. With ``schema``, the answer is JSON checked against it (Reply.data).
+
+        ``loose_schema``: the schema has open parts (objects whose keys the model chooses). Strict structured output
+        writes only declared keys (Gemini answered "money": [{}] for every case, 18 Dec), so an OpenAI-style API
+        gets JSON mode with the schema in the prompt instead; the answer is still checked against the schema.
 
         ``reasoning`` ("none", "low", "medium", "high") is sent as reasoning_effort to OpenAI-style APIs that
         take it (NVIDIA's Nemotron thinks by default and can spend a whole budget before answering: 18 Dec
@@ -480,26 +528,89 @@ class ModelHub:
         """
         self._check_guards()
         info, ep = await self._resolve(role_or_model)
+        kw = dict(system=system, schema=schema, temperature=temperature, max_tokens=max_tokens, reasoning=reasoning,
+                  purpose=purpose, loose_schema=loose_schema)
+        try:
+            return await self._chat_on(info, ep, messages, **kw)
+        except ModelError as exc:
+            if not failover_worth(exc):
+                raise
+            last: ModelError = exc
+            for alt in await self.fallbacks(role_or_model, info):
+                await self._log({"event": "failover", "role": role_or_model, "from": info.id, "to": alt.id,
+                                 "purpose": purpose, "error": str(last)[:300]})
+                try:
+                    return await self._chat_on(alt, self._endpoint(alt), messages, **kw)
+                except ModelError as exc2:
+                    if not failover_worth(exc2):
+                        raise
+                    last = exc2
+            raise last
+
+    def _endpoint(self, info: ModelInfo) -> Endpoint:
+        return next(e for e in self.endpoints if e.name == info.endpoint)
+
+    async def fallbacks(self, role_or_model: str, current: ModelInfo) -> list[ModelInfo]:
+        """Who takes over when a model gives up: MODEL_<ROLE>_FALLBACK, then MODEL_FALLBACK (model ids, comma
+        separated; opt-in models allowed), then the other automatic models from other endpoints, strongest first.
+        The examiner's stand-in keeps to another family than the builder's when it can."""
+        cat = await self.ensure_catalog()
+        named = []
+        for key in (f"MODEL_{role_or_model.upper()}_FALLBACK", "MODEL_FALLBACK"):
+            named += [m.strip() for m in self.env.get(key, "").split(",") if m.strip()]
+        out: list[ModelInfo] = []
+        for mid in named:
+            m = next((c for c in cat if c.id == mid or f"{c.endpoint}:{c.id}" == mid), None)
+            if m is not None and m.id != current.id and m not in out:
+                out.append(m)
+        auto = sorted((c for c in cat if not c.opt_in and c.endpoint != current.endpoint),
+                      key=lambda c: (-strength(c.id), c.id))
+        out += [c for c in auto if c not in out and c.id != current.id]
+        if role_or_model == "examiner":
+            try:
+                fam = (await self.model_for("builder")).family
+                out.sort(key=lambda c: c.family == fam)
+            except ModelError:
+                pass
+        return out
+
+    async def _chat_on(self, info: ModelInfo, ep: Endpoint, messages: list[dict[str, Any]] | str, *,
+                       system: str | None, schema: dict[str, Any] | None, temperature: float, max_tokens: int,
+                       reasoning: str | None, purpose: str, loose_schema: bool = False) -> Reply:
         msgs = [{"role": "user", "content": messages}] if isinstance(messages, str) else list(messages)
         sid = STAGE_RUN.get()
         json_tries, cut_tries = (2 if schema else 1), 2
+        if reasoning is None and info.id in self._effort:  # it thought its whole room away before: start lower
+            reasoning = self._effort[info.id]
         last: Exception | None = None
         while True:
             started = time.monotonic()
             try:
                 raw, text, data, tin, tout, finish = await self._send(ep, info.id, msgs, system, schema, temperature,
-                                                                      max_tokens, reasoning)
+                                                                      max_tokens, reasoning, loose_schema)
             except ModelError as exc:
                 await self._record(sid, info, ep, purpose, 0, 0, time.monotonic() - started, False, str(exc), msgs, None)
                 raise
             latency = time.monotonic() - started
-            if finish == "length" and not text.strip() and data is None:
+            if finish == "content_filter":
+                # the provider's filter refused or cut the answer (Haiku on the referee's prompt, 18 Dec): asking
+                # this model the same thing again draws the same refusal, so give up here and let failover try
+                # another model
+                problem = f"refused by the provider's content filter after {tout} tokens (finish_reason content_filter)"
+                await self._record(sid, info, ep, purpose, tin, tout, latency, False, problem, msgs, text or None)
+                raise ModelError(f"{info.id}: {problem}")
+            if finish == "length" and data is None and (not text.strip() or schema is not None):
+                # cut off before any answer, or partway through the JSON: more room and less thinking, not the
+                # same call again
+                what = "before any answer" if not text.strip() else "partway through the JSON answer"
                 await self._record(sid, info, ep, purpose, tin, tout, latency, False,
-                                   f"cut off at max_tokens={max_tokens} before any answer", msgs, None)
+                                   f"cut off at max_tokens={max_tokens} {what}", msgs, None)
                 cut_tries -= 1
                 if cut_tries < 0 or max_tokens >= 16384:
                     raise ModelError(f"{info.id}: no answer within {max_tokens} tokens (finish_reason length)")
                 max_tokens = min(16384, max_tokens * 4)
+                reasoning = less_thinking(reasoning or ep.reasoning_default)  # it spent the room thinking
+                self._effort[info.id] = reasoning  # and its next calls start there
                 continue
             problem = None
             if schema is not None:
@@ -509,6 +620,7 @@ class ModelHub:
                     except ValueError as exc:
                         problem = f"bad json: {exc}"
                 if problem is None:
+                    data = fit_list(data, schema)
                     errs = schema_errors(data, schema)
                     problem = f"schema: {'; '.join(errs[:4])}" if errs else None
             reply = await self._record(sid, info, ep, purpose, tin, tout, latency, problem is None, problem, msgs,
@@ -526,8 +638,8 @@ class ModelHub:
                                                        "JSON that matches the schema."}]
 
     async def _send(self, ep: Endpoint, model: str, msgs: list[dict[str, Any]], system: str | None,
-                    schema: dict[str, Any] | None, temperature: float, max_tokens: int, reasoning: str | None = None
-                    ) -> tuple[Any, str, Any, int, int, str | None]:
+                    schema: dict[str, Any] | None, temperature: float, max_tokens: int, reasoning: str | None = None,
+                    loose_schema: bool = False) -> tuple[Any, str, Any, int, int, str | None]:
         quirks = self._quirks.setdefault(model, set())
         deadline = time.monotonic() + self.max_wait_s
         attempt = 0
@@ -535,12 +647,14 @@ class ModelHub:
             attempt += 1
             self._check_guards()
             await self._pace_wait(ep)
+            sent = set(quirks)  # what this request was built with (another call may learn a quirk meanwhile)
             if ep.style == "anthropic":
                 url = ep.base_url + ("/messages" if ep.base_url.endswith("/v1") else "/v1/messages")
                 body = self._anthropic_body(model, msgs, system, schema, temperature, max_tokens, quirks)
             else:
                 url = ep.base_url + "/chat/completions"
-                body = self._openai_body(model, msgs, system, schema, temperature, max_tokens, quirks, reasoning)
+                body = self._openai_body(model, msgs, system, schema, temperature, max_tokens, quirks,
+                                         reasoning or ep.reasoning_default, ep.reasoning_object, loose_schema)
             try:
                 r = await self.http.post(url, headers=self._headers(ep), json=body)
             except httpx.HTTPError as exc:
@@ -552,7 +666,12 @@ class ModelHub:
                     except (ValueError, KeyError, TypeError, IndexError) as exc:
                         raise ModelError(f"unreadable answer from {ep.name}: {exc}") from exc
                 text = r.text[:600]
-                if r.status_code == 400 and self._learn_quirk(text, quirks, schema is not None):
+                if r.status_code == 400 and schema is not None and not loose_schema and ep.style != "anthropic" \
+                        and GRAMMAR_TOO_BIG.search(text):
+                    loose_schema = True  # the schema goes in the prompt for this call; the model keeps strict mode
+                    attempt -= 1
+                    continue
+                if r.status_code == 400 and self._learn_quirk(text, quirks, schema is not None, sent):
                     attempt -= 1  # the API refused a parameter: send again without it (each quirk is learnt once)
                     continue
                 if r.status_code not in RETRY_STATUS:
@@ -574,32 +693,40 @@ class ModelHub:
         return {"authorization": f"Bearer {ep.api_key}", "content-type": "application/json"}
 
     @staticmethod
-    def _learn_quirk(text: str, quirks: set[str], wants_json: bool) -> bool:
+    def _learn_quirk(text: str, quirks: set[str], wants_json: bool, sent: set[str] | None = None) -> bool:
+        """True when the refusal names a parameter this request still carried: send again without it. A quirk that
+        a concurrent call learned after this request left counts too (the request was built before it)."""
         t = text.lower()
-        for name, pat in [("no_reasoning_effort", r"reasoning_effort|reasoning effort"),
+        sent = quirks if sent is None else sent
+        for name, pat in [("no_reasoning_effort", r"reasoning_effort|reasoning effort|\"reasoning\"|reasoning\.|"
+                                                 r"reasoning (?:is )?not supported|unsupported.{0,30}reasoning"),
                           ("no_temperature", r"temperature"), ("max_completion_tokens", r"max_tokens"),
-                          ("no_json_schema", r"json_schema|response_format|response_schema"),
+                          ("no_json_schema", r"json_schema|response_format|response_schema|output_config|"
+                                             r"format\.schema|schema.{0,40}not supported"),
                           ("no_json_object", r"json_object")]:
-            if name in quirks or not re.search(pat, t):
+            if name in sent or not re.search(pat, t):
                 continue
             if name.startswith("no_json") and not wants_json:
                 continue
-            if name == "no_json_object" and "no_json_schema" not in quirks:
+            if name == "no_json_object" and "no_json_schema" not in sent:
                 continue
             quirks.add(name)
             return True
         return False
 
     def _openai_body(self, model: str, msgs: list[dict[str, Any]], system: str | None, schema: dict[str, Any] | None,
-                     temperature: float, max_tokens: int, quirks: set[str], reasoning: str | None = None
-                     ) -> dict[str, Any]:
+                     temperature: float, max_tokens: int, quirks: set[str], reasoning: str | None = None,
+                     reasoning_object: bool = False, loose_schema: bool = False) -> dict[str, Any]:
         sys_text = system or ""
         body: dict[str, Any] = {"model": model}
         if reasoning and "no_reasoning_effort" not in quirks:
-            body["reasoning_effort"] = reasoning
+            if reasoning_object:
+                body["reasoning"] = {"enabled": False} if reasoning == "none" else {"effort": reasoning}
+            else:
+                body["reasoning_effort"] = reasoning
         if schema is not None:
             wrapped, _ = _wrap(schema)
-            if "no_json_schema" not in quirks:
+            if "no_json_schema" not in quirks and not loose_schema:
                 body["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "schema": wrapped}}
             elif "no_json_object" not in quirks:
                 body["response_format"] = {"type": "json_object"}

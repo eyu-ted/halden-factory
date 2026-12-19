@@ -19,6 +19,9 @@ from factory.wiring import build
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 async def serve() -> None:
+    from factory.awake import keep_awake
+
+    print(keep_awake())  # a ranked run outlasts the PC's 3-hour idle sleep
     settings = load_settings()
     app, factory = build(settings)
     server = uvicorn.Server(uvicorn.Config(app, host=settings.host, port=settings.port, log_level="info"))

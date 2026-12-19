@@ -26,6 +26,7 @@ from typing import Any, Awaitable, Callable
 
 from factory import logs
 from factory.toolargs import ToolArgError
+from chassis.engine import world_response  # noqa: E402
 from factory.world import WorldError
 
 Call = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -287,7 +288,7 @@ async def run_probe(call: Call, tools: list[dict[str, Any]], *, seed_text: str =
                 errors[name].append({"args": args, "error": str(exc)[:500],
                                      "data": logs.redact(getattr(exc, "data", None))})
             return False
-        sample = {"args": args, "response": logs.redact(resp)}
+        sample = {"args": args, "response": logs.redact(world_response(resp))}  # what ctx.call hands the product
         if UNKNOWN_ID in json.dumps(args, default=str):
             sample["unknown_id"] = True  # what the tool answers for an id that does not exist
         samples[name].append(sample)

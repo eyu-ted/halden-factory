@@ -7,8 +7,13 @@ ticket from run 1. A ranked run needs a data folder with no earlier run in it.
 Checks (each prints PASS or FAIL; exit code 1 on any FAIL):
 1. no earlier run's orders or deliveries in data/factory.sqlite3 (contract-check rows are fine);
 2. no product folders in data/products/ or workspace/products/ (contract-check ones are fine);
-3. exactly one harness process, started after the newest code change;
-4. the front door answers /health.
+3. exactly one harness process, started after the newest code change (factory, chassis, template);
+4. the front door answers /health;
+5. the path in force (general unless FACTORY_PATH=template) and the chassis the harness will install;
+6. which model fills each role from .env, with no key printed (a ranked order's model_gateway, when it has one,
+   takes over at run time; this shows the fallback the harness would use without one);
+7. the PC's idle-sleep setting (the harness holds the PC awake while it runs: factory/awake.py; the lid and
+   the battery still can sleep it).
 """
 
 from __future__ import annotations
@@ -67,7 +72,7 @@ def harness_process() -> None:
     if not out:
         return
     started = min(datetime.fromisoformat(s[:26]).timestamp() for s in out)
-    code = [p for d in ("factory", "product_template") for p in (ROOT / d).rglob("*")
+    code = [p for d in ("factory", "chassis", "product_template") for p in (ROOT / d).rglob("*")
             if p.suffix in (".py", ".yaml") and "__pycache__" not in p.parts]
     newest = max(code, key=lambda p: p.stat().st_mtime)
     report(started > newest.stat().st_mtime,
@@ -82,10 +87,63 @@ def health() -> None:
         report(False, f"front door /health: {exc}")
 
 
+def path_and_chassis() -> None:
+    sys.path.insert(0, str(ROOT))
+    from dotenv import dotenv_values
+    env = {k: v for k, v in dotenv_values(ROOT / ".env").items() if v}
+    path = env.get("FACTORY_PATH", "general")
+    report(path in ("general", "template"), f"path in force: {path} (FACTORY_PATH {'set' if 'FACTORY_PATH' in env else 'unset'})")
+    from factory import chassis_kit
+    report(True, f"chassis the harness installs: {chassis_kit.digest()[:16]}")
+
+
+def model_roles() -> None:
+    import asyncio
+    import tempfile
+    from dotenv import dotenv_values
+    from factory.models import ModelHub
+    env = {k: v for k, v in dotenv_values(ROOT / ".env").items() if v}
+    tmp = Path(tempfile.mkdtemp(prefix="preflight-"))
+    try:
+        hub = ModelHub(tmp / "calls.jsonl", env=env)
+        roles = asyncio.run(hub.roles())
+        asyncio.run(hub.aclose())
+    except Exception as exc:  # noqa: BLE001 - a preflight reports, it does not crash
+        report(False, f"model roles: {type(exc).__name__}: {str(exc)[:200]}")
+        return
+    named = [f"{r}={roles.get(r)}" for r in ("strong", "builder", "examiner", "reader", "cheap")]
+    report(bool(roles.get("builder") and roles.get("examiner")), f"model roles (source {hub.source}): {', '.join(named)}")
+    from factory.models import family_of
+    fam = {r: family_of(str(roles.get(r))) for r in ("builder", "examiner")}
+    report(fam["builder"] != fam["examiner"], f"builder and examiner are different families ({fam})")
+    fb = [k for k in env if k.startswith("MODEL_") and k.endswith("FALLBACK")]
+    report(True, f"fallbacks set: {', '.join(f'{k}={env[k]}' for k in fb) or 'none (automatic)'}")
+
+
+def sleep_setting() -> None:
+    if sys.platform != "win32":
+        report(True, "sleep: not Windows")
+        return
+    import re
+    try:
+        out = subprocess.run(["powercfg", "/query", "SCHEME_CURRENT", "SUB_SLEEP", "STANDBYIDLE"], capture_output=True,
+                             text=True, timeout=20).stdout
+        ac, dc = (int(x, 16) // 60 for x in re.findall(r"Current (?:AC|DC) Power Setting Index: (0x[0-9a-fA-F]+)", out))
+    except Exception as exc:  # noqa: BLE001
+        report(True, f"sleep: could not read the power plan ({type(exc).__name__}); keep the PC plugged in and awake")
+        return
+    when = lambda m: "never" if m == 0 else f"after {m} min idle"  # noqa: E731
+    report(True, f"sleep: {when(ac)} on mains, {when(dc)} on battery; the harness holds it awake while running "
+                 "(KEEP_AWAKE, factory/awake.py); keep it plugged in with the lid open")
+
+
 if __name__ == "__main__":
     earlier_runs()
     product_folders()
     harness_process()
     health()
+    path_and_chassis()
+    model_roles()
+    sleep_setting()
     print("READY for a ranked run" if not fails else f"NOT READY: {fails} check(s) failed")
     sys.exit(1 if fails else 0)
