@@ -73,5 +73,5 @@ Requests served, by version (deliveries): 1.0.0: 339, 1.1.0: 7.
 |---|---|---|---|
 | release | first release (mark_build_complete) | ok | `f92a90d2d0e0` |
 
-Requests served, by version (deliveries): 1.0.0: 78.
+Requests served, by version (deliveries): 1.0.0: 145.
 

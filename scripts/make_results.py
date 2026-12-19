@@ -38,7 +38,7 @@ RUNS = [
     ("01a28eff-b010-775f-a268-828ff166a627", "larkspur-pantry", "Sat 19 Dec", "general", 43, "",
      "fixes 8-10 in; Sim Hours down from about 16:32 UTC; change build failed, 1.0.0 kept serving"),
     ("01a28f60-99cb-7655-a0e0-4600cf3c27fa", "larkspur-pantry", "Sat 19 Dec", "general", None, "",
-     "builder on Gemini Flash-Lite (OpenRouter credit nearly spent)"),
+     "builder on Gemini Flash-Lite (OpenRouter credit nearly spent); still running when this file was written, Sim Hours down from about 17:53 UTC"),
 ]
 
 

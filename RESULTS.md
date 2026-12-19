@@ -14,7 +14,7 @@ run it again to check. Scores and tiers are Sim Hours' grades (My runs); everyth
 | `01a28df5-ba37` | larkspur-pantry | Sat 19 Dec | general | **52** (average) | 37 | 56 | $0.311 | $0.311 | 60 / 60 / 8 | 326 | 37 | 289 | 1.0.0: 141, 1.1.0: 185 | live; change switched, report hit a 503; Sim Hours outage from 11:20 UTC |
 | `01a28e8c-a118` | larkspur-pantry | Sat 19 Dec | general | **2** (non_existent) | 2 | 1 | $0.002 | $0.002 | 24 / 6 / 0 | 0 | 0 | 0 | - | Sim Hours failed every call from 13:48 UTC; ended by us in discovery ($0.002 spent) |
 | `01a28eff-b010` | larkspur-pantry | Sat 19 Dec | general | **43** | 30 | 49 | $0.284 | $0.284 | 60 / 60 / 7 | 346 | 122 | 224 | 1.0.0: 339, 1.1.0: 7 | fixes 8-10 in; Sim Hours down from about 16:32 UTC; change build failed, 1.0.0 kept serving |
-| `01a28f60-99cb` | larkspur-pantry | Sat 19 Dec | general | pending | 28 | 62 | $0.413 | $0.067 | 60 / 60 / 6 | 78 | 67 | 11 | 1.0.0: 78 | builder on Gemini Flash-Lite (OpenRouter credit nearly spent) |
+| `01a28f60-99cb` | larkspur-pantry | Sat 19 Dec | general | pending | 28 | 62 | $0.413 | $0.067 | 60 / 60 / 6 | 145 | 67 | 78 | 1.0.0: 145 | builder on Gemini Flash-Lite (OpenRouter credit nearly spent); still running when this file was written, Sim Hours down from about 17:53 UTC |
 
 Model cost in `ledger/model_calls.jsonl`, all rows: $1.251 over 226 calls, at list price. Calls to Gemini and NVIDIA directly used free tiers; only OpenRouter calls were paid (weekly limit $3).
 
