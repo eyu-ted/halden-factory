@@ -16,6 +16,7 @@ requests keep the rules in force when they arrived.
 from __future__ import annotations
 
 import re
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -199,7 +200,24 @@ def money_of(money: dict[str, Any]) -> dict[str, Any]:
         out["approval_limit"] = num
         if str(raw) not in str(out.get("approval_rule") or ""):
             out["approval_rule"] = f"{out.get('approval_rule') or ''} ({raw})".strip()
+    # "Refunds of €300.00 or more need approval" (Larkspur): the chassis lets exactly the limit through, so the
+    # limit becomes one cent below what was said. Done once (limit_said marks it); only when the words sit next
+    # to the limit's own amount ("3 or more returns" elsewhere in the rule changes nothing).
+    if num is not None and "limit_said" not in out and _inclusive(f"{raw} {out.get('approval_rule') or ''}", num):
+        try:
+            out["approval_limit"] = str(Decimal(num) - Decimal("0.01"))
+            out["limit_said"] = f"{num} or more needs approval"
+        except InvalidOperation:
+            pass
     return out
+
+
+def _inclusive(text: str, num: str) -> bool:
+    """Whether the text says the limit itself needs approval: "300 or more", "€300.00 and above", "at least 300"."""
+    whole = re.escape(num.split(".")[0])
+    amount = rf"[$€£]?\s*{whole}(?:[.,]\d+)?(?![\d.,]*\d)\s*(?:[A-Za-z]{{1,4}}\s+)?"
+    return bool(re.search(rf"{amount}(?:or|and)\s+(?:more|above|over|higher|up)\b|at\s+least\s+{amount}|"
+                          rf"(?:≥|>=)\s*{amount}", text, re.I))
 
 
 def policy_params(mold: dict[str, Any]) -> dict[str, str]:

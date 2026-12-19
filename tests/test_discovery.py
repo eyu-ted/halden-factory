@@ -342,3 +342,105 @@ def test_the_mold_keeps_the_approval_limit_a_number_and_the_words_in_the_rule() 
     assert m["approval_limit"] == "250" and "$250 exactly does not" in m["approval_rule"]
     assert money_of({"approval_limit": "250"}) == {"approval_limit": "250"}
     assert policy_params({"rules": [], "money": raw})["approval_limit"] == "250"
+
+
+# -- late facts: a fact heard in the confirmation round, after the mold was written (Larkspur run 2) ----------
+
+LARK_MOLD = {
+    "rules": [{"id": "R1", "title": "Missing items", "text": "Refund the meal's price to the card.", "params": [],
+               "sources": ["p01"]}],
+    "defaults": [{"id": "D1", "text": "Do not move money and send the ticket to Aoife when an approval is rejected",
+                  "reason": "Nobody said.", "risk": "money", "ask": "aoife"},
+                 {"id": "D4", "text": "Until a limit is confirmed, all refunds and credits go through approval",
+                  "reason": "No limit stated.", "risk": "money", "ask": "aoife"}],
+    "money": {"approval_limit": "not stated", "approval_rule": "not stated; see D4", "sources": []}}
+LATE_ANSWER = "Refunds of €300.00 or more need my approval in #accounts before money moves."
+
+
+class LateServer:
+    """The confirm step finds the answer off topic for both defaults; the late-facts step places it."""
+
+    def __init__(self, late: dict[str, Any]) -> None:
+        self.steps: list[str] = []
+        self.late = late
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        system = next(m["content"] for m in json.loads(request.content)["messages"] if m["role"] == "system")
+        if "For each default" in system:
+            step, data = "confirm", {"updates": [{"id": "D1", "outcome": "no_answer", "text": ""},
+                                                 {"id": "D4", "outcome": "no_answer", "text": ""}]}
+        elif "written before these facts arrived" in system:
+            step, data = "late", self.late
+        else:
+            raise AssertionError(system[:80])
+        self.steps.append(step)
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": json.dumps(data)}}],
+                                         "usage": {"prompt_tokens": 100, "completion_tokens": 50}})
+
+
+class ConfirmInterview:
+    """The Interview's surface confirm_defaults uses: Aoife answers both confirmations with the €300 rule."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.ctx, self.left = Ctx(tmp_path), 10
+
+    async def run(self, queue: list[Any]) -> list[dict[str, Any]]:
+        out = []
+        for i, (q, _who, rules, text) in enumerate(queue):
+            out.append({"q": q, "person_id": "aoife", "rules": rules, "question": text, "ok": True,
+                        "new": i == 0, "answer": LATE_ANSWER})
+        return out
+
+
+def late_hub(tmp_path: Path, late: dict[str, Any]) -> ModelHub:
+    server = LateServer(late)
+    h = ModelHub(tmp_path / "calls.jsonl", tmp_path / "io.jsonl", kill_file=tmp_path / "KILL", env=LOCAL,
+                 transport=httpx.MockTransport(server))
+    h.server = server  # type: ignore[attr-defined]
+    return h
+
+
+async def test_a_limit_heard_in_the_confirmation_round_reaches_the_policy(tmp_path: Path) -> None:
+    from copy import deepcopy
+
+    from factory.discovery import confirm_defaults
+    late = {"money": {"approval_limit": "€300.00", "approval_rule": "Refunds of €300.00 or more need approval",
+                      "sources": ["c01"]},
+            "rules": [], "settled_defaults": ["D4"]}
+    hub, iv, mold = late_hub(tmp_path, late), ConfirmInterview(tmp_path), deepcopy(LARK_MOLD)
+    await confirm_defaults(hub, iv, {"people": [{"id": "aoife", "name": "Aoife", "role": "accounts"}]}, mold, 3)
+    await hub.aclose()
+    assert hub.server.steps == ["confirm", "late"]  # type: ignore[attr-defined]
+    assert mold["money"]["approval_limit"] == "€300.00" and "c01" in mold["money"]["sources"]
+    assert [d["id"] for d in mold["defaults"]] == ["D1"]  # D4 guessed what the fact now states
+    assert moldlib.policy_params(mold)["approval_limit"] == "299.99"  # "or more": exactly €300 waits
+    assert "c01" in moldlib.cited_ids(mold)  # no longer only an uncited fact
+    assert any(r.get("event") == "late_facts" and r["money"] for r in iv.ctx.log())
+
+
+async def test_a_late_fact_never_brings_a_number_nobody_said(tmp_path: Path) -> None:
+    from copy import deepcopy
+
+    from factory.discovery import fold_late_facts
+    late = {"money": {"approval_limit": "$500", "approval_rule": "above $500", "sources": ["c01"]},
+            "rules": [{"title": "Invented", "text": "Credit $9 extra.", "params": [{"name": "extra", "value": "9"}],
+                       "sources": ["zz"]}],
+            "settled_defaults": ["D4"]}
+    hub, iv, mold = late_hub(tmp_path, late), ConfirmInterview(tmp_path), deepcopy(LARK_MOLD)
+    rec = {"q": "c01", "person_id": "aoife", "question": "?", "answer": LATE_ANSWER, "ok": True, "new": True}
+    await fold_late_facts(hub, iv, mold, [rec])
+    await hub.aclose()
+    # $500 is not in what Aoife said, and the rule cites a fact that is not a late one: nothing changes
+    assert mold["money"] == LARK_MOLD["money"] and mold["rules"] == LARK_MOLD["rules"]
+    assert [d["id"] for d in mold["defaults"]] == ["D1", "D4"]
+
+
+def test_or_more_puts_the_limit_itself_behind_approval_and_only_once() -> None:
+    from factory.mold import money_of
+    m = money_of({"approval_limit": "€300.00", "approval_rule": "Refunds of €300.00 or more need approval"})
+    assert m["approval_limit"] == "299.99" and money_of(m)["approval_limit"] == "299.99"
+    assert money_of({"approval_limit": "300", "approval_rule": "at least €300 waits"})["approval_limit"] == "299.99"
+    # "above" keeps the limit; "3 or more returns" is not about the limit's amount
+    assert money_of({"approval_limit": "250", "approval_rule": "above $250 waits"})["approval_limit"] == "250"
+    assert money_of({"approval_limit": "250",
+                     "approval_rule": "above $250; 3 or more returns go to a person"})["approval_limit"] == "250"

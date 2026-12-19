@@ -647,24 +647,115 @@ async def confirm_defaults(hub: ModelHub, interview: Interview, context: dict[st
     heard = {did: rec for did, rec in by_default.items() if rec.get("new") and did in by_id}
     if not heard:
         logs.append(interview.ctx.conv, {"event": "confirm", "updates": [], "why": "no new answer to any default"})
+        await fold_late_facts(hub, interview, mold, [r for r in got if r.get("ok") and r.get("new")])
         return
     ask = {"defaults": [{"id": did, "text": by_id[did]["text"]} for did in heard],
            "answers": [{"default": did, "question": r["question"], "answer": (r.get("answer") or "")[:700]}
                        for did, r in heard.items()]}
     reply = await hub.chat("strong", json.dumps(ask, ensure_ascii=False), system=CONFIRM_SYSTEM, schema=CONFIRM_SCHEMA,
                            max_tokens=2000, purpose="discovery.confirm")
+    used: set[str] = set()  # the answers that confirmed or changed a default
     for u in reply.data["updates"]:
         d, rec = by_id.get(u["id"]), heard.get(u["id"])
         if d is None or rec is None or d not in mold["defaults"]:
             continue
         if u["outcome"] == "confirmed":
             d["confirmed_by"] = {"q": rec["q"], "person": rec.get("person_id")}
+            used.add(rec["q"])
         elif u["outcome"] == "changed" and u.get("text"):
             mold["defaults"].remove(d)
             mold.setdefault("rules", []).append({"id": u["id"].replace("D-", "") if u["id"].startswith("D-") else
                                                  f"R-{u['id']}", "title": "Confirmed with the client",
                                                  "text": u["text"], "params": [], "sources": [rec["q"]]})
+            used.add(rec["q"])
     logs.append(interview.ctx.conv, {"event": "confirm", "updates": reply.data["updates"]})
+    await fold_late_facts(hub, interview, mold, [r for r in got if r.get("ok") and r.get("new") and r["q"] not in used])
+
+
+# -- 7. late facts ----------------------------------------------------------------------------------------
+# The mold is written before the confirmation round. A person asked to confirm one default sometimes answers
+# with a different fact (Larkspur run 2: "Refunds of €300.00 or more need my approval" in reply to a question
+# about rejected approvals). Such a fact used to land in uncited_facts only, so the approval limit stayed
+# "not stated" and every refund waited for a person. One model call now puts each late fact where it belongs.
+
+LATE_SYSTEM = """The mold below was written before these facts arrived. Each fact is a person's own answer. For
+each fact, say where it belongs:
+- money: the amount above which (or from which) money needs a person's approval. Put the amount exactly as said
+  in approval_limit, and the person's own words in approval_rule (keep "or more", "above", "at least" exactly).
+- rules: a new rule the mold does not have yet: a short title, the rule in the person's words, and every number in
+  params exactly as said. Cite the fact's id in sources.
+- settled_defaults: the ids of defaults this fact now answers (a default that guessed what the fact states).
+A fact that only repeats the mold, or says nothing a desk would act on, goes nowhere. Never invent a number."""
+
+LATE_SCHEMA = {"type": "object", "required": ["money", "rules", "settled_defaults"], "properties": {
+    "money": {"type": "object", "required": ["approval_limit", "approval_rule", "sources"],
+              "properties": {"approval_limit": {"type": "string"}, "approval_rule": {"type": "string"},
+                             "sources": {"type": "array", "items": {"type": "string"}}}},
+    "rules": {"type": "array", "items": {"type": "object", "required": ["title", "text", "params", "sources"],
+              "properties": {"title": {"type": "string"}, "text": {"type": "string"},
+                             "params": {"type": "array", "items": {"type": "object", "required": ["name", "value"],
+                                        "properties": {"name": {"type": "string"}, "value": {"type": "string"},
+                                                       "unit": {"type": "string"}}}},
+                             "sources": {"type": "array", "items": {"type": "string"}}}}},
+    "settled_defaults": {"type": "array", "items": {"type": "string"}}}}
+
+
+def _limit_known(money: dict[str, Any]) -> bool:
+    return moldlib.first_amount((money or {}).get("approval_limit")) is not None
+
+
+async def fold_late_facts(hub: ModelHub, interview: Interview, mold: dict[str, Any],
+                          late: list[dict[str, Any]]) -> None:
+    """Put facts heard after the mold was written into it: the approval limit, new rules, settled defaults.
+    Only the late facts' own ids may be cited; a number must appear in what its fact says (else it is dropped)."""
+    if not late:
+        return
+    ids = {r["q"] for r in late}
+    said = {r["q"]: str(r.get("answer") or "") for r in late}
+    ask = {"mold": {"money": mold.get("money") or {},
+                    "rules": [{"id": r.get("id"), "title": r.get("title"), "text": r.get("text")}
+                              for r in mold.get("rules") or []],
+                    "defaults": [{"id": d.get("id"), "text": d.get("text")} for d in mold.get("defaults") or []]},
+           "facts": [{"id": r["q"], "person": r.get("person_id"), "question": r.get("question"),
+                      "answer": said[r["q"]][:700]} for r in late]}
+    try:
+        reply = await hub.chat("strong", json.dumps(ask, ensure_ascii=False), system=LATE_SYSTEM, schema=LATE_SCHEMA,
+                               max_tokens=2000, purpose="discovery.late_facts")
+    except Exception as exc:  # the facts still reach the builder word for word in uncited_facts
+        logs.append(interview.ctx.conv, {"event": "late_facts", "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+        return
+    data, done = reply.data or {}, {"money": False, "rules": [], "settled": []}
+
+    def sourced(value: Any, sources: list[str]) -> bool:  # the number is in what a cited fact says
+        num = moldlib.first_amount(value)
+        return num is not None and any(num.split(".")[0] in said[s].replace(",", "") for s in sources)
+
+    money = data.get("money") or {}
+    srcs = [s for s in money.get("sources") or [] if s in ids]
+    if srcs and sourced(money.get("approval_limit"), srcs) and not _limit_known(mold.get("money") or {}):
+        m = mold.setdefault("money", {})
+        m["approval_limit"] = str(money["approval_limit"])
+        m["approval_rule"] = str(money.get("approval_rule") or m.get("approval_rule") or "")
+        m["sources"] = list(dict.fromkeys(list(m.get("sources") or []) + srcs))
+        done["money"] = True
+    taken = {str(r.get("id")) for r in mold.get("rules") or []}
+    for i, r in enumerate(data.get("rules") or []):
+        srcs = [s for s in r.get("sources") or [] if s in ids]
+        if not srcs or not r.get("text"):
+            continue
+        params = [p for p in r.get("params") or [] if sourced(p.get("value"), srcs)]
+        rid = next(f"R-late{n}" for n in range(i + 1, i + 100) if f"R-late{n}" not in taken)
+        taken.add(rid)
+        mold.setdefault("rules", []).append({"id": rid, "title": r.get("title") or "Heard late", "text": r["text"],
+                                             "params": params, "sources": srcs})
+        done["rules"].append(rid)
+    if done["money"] or done["rules"]:
+        for did in data.get("settled_defaults") or []:
+            d = next((x for x in mold.get("defaults") or [] if x.get("id") == did), None)
+            if d is not None:
+                mold["defaults"].remove(d)
+                done["settled"].append(did)
+    logs.append(interview.ctx.conv, {"event": "late_facts", "facts": sorted(ids), **done})
 
 
 # -- all together ---------------------------------------------------------------------------------------
