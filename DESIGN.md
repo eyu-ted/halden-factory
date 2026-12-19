@@ -19,7 +19,7 @@ version is its own small web server, one process per version: the data plane. Lo
 | 4 | **Checks are hidden from the builder and written by a different model family.** The builder gets only rule-level hints ("R6: paid more than the rule allows"), never a case. | [factory/examiner.py](factory/examiner.py), [factory/gate.py](factory/gate.py) |
 | 5 | **Policies carry dates.** A request uses the policy in force when it was opened, so a change order applies cleanly and a re-sent old ticket gets the same answer. | [chassis/policy.py](chassis/policy.py), [factory/change.py](factory/change.py) |
 | 6 | **Every figure comes from a log.** Each model call is logged (no prompt text); a stage's ledger row is the sum of its calls. | [factory/models.py](factory/models.py), `ledger/` |
-| 7 | **People approve the checks; agents write the code.** A person signs off `CHECKS.md` during the build (D4). | [factory/examiner.py](factory/examiner.py) |
+| 7 | **People approve the checks; agents write the code.** The examiner writes `CHECKS.md` for a person to sign off (D4). Today the build does not wait for it (a gap: see CLAIMS.md). | [factory/examiner.py](factory/examiner.py) |
 
 ## A new client, start to finish (the general path)
 

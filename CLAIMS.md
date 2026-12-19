@@ -20,7 +20,7 @@ the git-ignored `data/` folder for this submission.
 | 8 | A change order is applied while live: a new policy version from the order's time, change cases, the gate, v2 beside v1, one-write switch, held requests sent to v2, v1 drained and retired. | [factory/change.py](factory/change.py), [factory/general.py](factory/general.py) | `tests/test_change.py` (end to end from a fresh context); Larkspur run 2: 1.1.0 built, gated, deployed and switched live, 1.0.0 retired (the final report then met a Sim Hours outage: see gaps) |
 | 9 | Every model call is logged without its prompt; a stage's ledger row is the sum of its calls. | [factory/models.py](factory/models.py) | `ledger/model_calls.jsonl`, `ledger/<product>.jsonl`; `python scripts/routing_report.py` |
 | 10 | Routing is by role, and each routing change has a measured reason. | [factory/models.py](factory/models.py) | [docs/ROUTING.md](docs/ROUTING.md) (3 changes with before/after figures) |
-| 11 | A person signs off the checks during the build (D4). | `CHECKS.md` from [factory/examiner.py](factory/examiner.py) | signed in the ranked runs by the trainee |
+| 11 | The checks come out as a plain table a person can sign off (D4). The build does not wait for that sign-off. | `CHECKS.md` from [factory/examiner.py](factory/examiner.py) | `records/larkspur-run1/CHECKS.md`, `records/larkspur-run2/CHECKS.md`. Both still say "not yet approved": nobody signed them during the runs (see gaps) |
 | 12 | The front door meets Factory contract v1. | [factory/frontdoor.py](factory/frontdoor.py), [factory/relay.py](factory/relay.py) | Sim Hours contract check 9/9 on the relay endpoint (19 Dec) |
 
 ## Results so far
@@ -32,9 +32,9 @@ the git-ignored `data/` folder for this submission.
 | Rehearsal 5 | general | live; holdout 9 of 27 |
 | Rehearsal 6 | general | live; holdout 17 of 27; change built, failed at its last call (fixed) |
 | Larkspur ranked run 1, Sat 19 Dec | general | **9**: not released (every gate case crashed: see below) |
-| Larkspur ranked run 2, Sat 19 Dec | general | live; change switched; score pending at the time of writing. Sim Hours' worlds failed from about 11:20 UTC (status post: "slow stretches ... we've found the cause") |
+| Larkspur ranked run 2, Sat 19 Dec | general | **52** ("average"): live from 11:20 UTC, change switched to 1.1.0, run closed 12:11 UTC. Sim Hours' worlds failed from about 11:20 UTC (status post: "slow stretches ... we've found the cause") |
 
-Model cost with our own keys (OpenRouter): run 1 $0.24; run 2 about $0.33. Sim Hours did not measure cost
+Model cost with our own keys (OpenRouter): run 1 $0.24; run 2 $0.31 (56 model calls). Sim Hours did not measure cost
 ("not measured: the run used no model gateway").
 
 ## What the ranked runs taught us
@@ -49,6 +49,7 @@ Each fix is general (it would matter for any client), has a test, and was made b
 | 4 | Run 2: during the outage the world sent errors with an empty message; they were taken as final and the product's read said "ticket not found", dropping real tickets. | An error with no message, or an internal one, is tried again. | `87320da` |
 | 5 | Run 2: 1.1.0 was live, then `report_change_live` met a 503 and the change order was marked failed. | Final reports keep trying through an outage for up to 10 minutes. | `428e1eb` |
 | 6 | Run 2: every deferred ticket retried at once (about 60 world calls a minute) into an overloaded Sim Hours. | At most 4 world calls in flight per app. | `3f5621d` |
+| 7 | Run 2: the run closed at 12:11 UTC, but the app kept retrying (about 140 calls in 7 minutes, each answered `run_ended`) and the relay kept polling until the harness was stopped by hand. Sim Hours asked harnesses to stop when a run ends. | `run_ended` is final: the app makes no more world calls and leaves a mark; the harness sees the mark, stops its apps and exits. | `3325326` |
 
 ## Known gaps
 
@@ -68,7 +69,11 @@ Each fix is general (it would matter for any client), has a test, and was made b
 - The examiner and the mold can disagree (run 2: the examiner expected small refunds without approval while the
   mold, missing the €300 limit, sent every refund to approval). The referee settles it and can be wrong.
 
-**Proven by tests, not yet in a full ranked run:** fixes 2-6 above (tested with scripted models and replays of
+**In the process:**
+- D4 asked for a person to sign off `CHECKS.md`. The examiner writes it, but nothing stops the build until it is
+  signed, and in both Larkspur runs it was not signed. The gate's own cases and the money guard were the only check.
+
+**Proven by tests, not yet in a full ranked run:** fixes 2-7 above (tested with scripted models and replays of
 run 2's own app).
 
 **Operations:**
