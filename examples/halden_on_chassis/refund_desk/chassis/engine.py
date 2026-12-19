@@ -28,6 +28,7 @@ import asyncio
 import dataclasses
 import hashlib
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -56,6 +57,43 @@ def world_response(value: Any) -> Any:
 
 def short_hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+# -- channels ---------------------------------------------------------------------------------------
+# Larkspur run 2: every handoff went to "team" and every approval to a sentence copied from the mold; the world
+# answered channel_unknown 845 times and no ticket reached a person. A channel the world does not know is tried
+# again under the names people gave (PRODUCT.CHANNELS), and the one that works is kept.
+CHANNEL_ARGS = ("channel", "channel_name", "channel_id", "room")
+_CHANNEL_REFUSAL = re.compile(r"channel[\s_-]*(unknown|not[\s_-]*found|invalid|missing|does not exist)"
+                              r"|(unknown|invalid|no such)[\s_-]*channel", re.I)
+CHANNEL_NAME = re.compile(r"^#?[A-Za-z0-9][\w.-]{0,79}$")
+
+
+def channel_refused(exc: Exception) -> bool:
+    """True when the world refused the call because it does not know the channel."""
+    data = getattr(exc, "data", None)
+    return bool(_CHANNEL_REFUSAL.search(str(exc)) or (data is not None and _CHANNEL_REFUSAL.search(
+        json.dumps(data, default=str))))
+
+
+def channel_forms(name: Any) -> list[str]:
+    """'#accounts' -> ['#accounts', 'accounts']; a value that is not a channel name (a sentence) -> []."""
+    s = str(name or "").strip()
+    if not CHANNEL_NAME.match(s):
+        return []
+    bare = s.lstrip("#")
+    return [s, bare] if s.startswith("#") else [s, "#" + bare]
+
+
+def _keyed(args: dict[str, Any], arg: str, channel: str) -> dict[str, Any]:
+    """The same call on another channel. Its idempotency key gets the channel too: the first try changed
+    nothing, and the same step always lands on the same key."""
+    out = {**args, arg: channel}
+    key = out.get("idempotency_key")
+    if isinstance(key, str) and key:
+        tail = "@" + channel.lstrip("#")
+        out["idempotency_key"] = key[:200 - len(tail)] + tail
+    return out
 
 
 @dataclasses.dataclass
@@ -97,6 +135,7 @@ class Engine:
         self.locks: dict[str, asyncio.Lock] = {}
         self.background: set[asyncio.Task[Any]] = set()
         self.memo: dict[str, dict[str, Any]] = {}
+        self.channel_fix: dict[str, str | None] = {}  # channel said -> channel the world knows (None: none found)
         self.retry_base = 5.0  # seconds before the first background retry (tests make it small)
         self.max_retries = 6
 
@@ -127,7 +166,47 @@ class Engine:
     async def call(self, tool: str, values: dict[str, Any]) -> Any:
         name = self.tool_name(tool)
         args = build_args(name, (self.tools.get(name) or {}).get("inputSchema"), values)
-        return await self.world.call(name, args)
+        arg = next((a for a in CHANNEL_ARGS if isinstance(args.get(a), str)), None)
+        if arg is None:
+            return await self.world.call(name, args)
+        said = args[arg]
+        if said in self.channel_fix:
+            fixed = self.channel_fix[said]
+            if fixed is None:  # known to be refused, and no other name worked: do not call the world again
+                raise WorldError(f"{name}: channel {said!r} is unknown to the world (no known channel worked)")
+            return await self.world.call(name, _keyed(args, arg, fixed))
+        try:
+            return await self.world.call(name, args)
+        except WorldError as exc:
+            if exc.retryable or not channel_refused(exc):
+                raise
+            first = exc
+        tried = [said]
+        for alt in self.channel_candidates(said):
+            tried.append(alt)
+            try:
+                res = await self.world.call(name, _keyed(args, arg, alt))
+            except WorldError as exc:
+                if not exc.retryable and channel_refused(exc):
+                    continue
+                raise  # an outage, or an answer from a channel the world knows
+            for s in tried[:-1]:
+                self.channel_fix[s] = alt
+            self.log({"event": "channel_fixed", "tool": name, "said": said, "used": alt})
+            return res
+        self.channel_fix[said] = None
+        self.log({"event": "channel_unknown", "tool": name, "said": said, "tried": tried})
+        raise first
+
+    def channel_candidates(self, said: str) -> list[str]:
+        """Other names to try when `said` is refused: its other spelling, then the channels people named."""
+        out: list[str] = []
+        names = [said, self.opt("APPROVAL_CHANNEL"), *(self.opt("CHANNELS") or [])]
+        for n in names:
+            for form in channel_forms(n):
+                if form != said and form not in out and self.channel_fix.get(form, "") is not None:
+                    out.append(form)
+        return out[:8]
 
     def spawn(self, coro: Any) -> None:
         task = asyncio.get_running_loop().create_task(coro)
@@ -286,6 +365,13 @@ class Engine:
                 continue
             except WorldError as exc:
                 code = self.refused(step, exc.data) or self.refused(step, str(exc))
+                if not exc.retryable and not code and self.is_message(step):
+                    # A message to the team that the world refuses (an unknown channel) is never worth failing the
+                    # customer's reply and status for: the same rule as note(). Run 2: one refused post held
+                    # back every handoff ticket's status and reply until the run ended.
+                    self.log({"event": "message_refused", "subject": subject, "key": step.key,
+                              "error": str(exc)[:300]})
+                    continue
                 if exc.retryable or not (code or step.optional_note):
                     raise
                 if not code:
@@ -304,6 +390,11 @@ class Engine:
             await self.note(subject, n)
         await self.finish(subject, plan)
         return "handled", f"{subject}: {'again: ' if again else ''}{plan.summary()}"
+
+    def is_message(self, step: Step) -> bool:
+        """A step that only tells the team something: it names a channel and moves no money."""
+        return step.kind != "money" and step.amount is None and any(a in step.args for a in CHANNEL_ARGS) \
+            and step.tool != self.tool_for("approval")
 
     def refused(self, step: Step, raw: Any) -> str | None:
         """The refusal code (a key of step.on_error) this answer carries; the product may read its own way."""
@@ -388,11 +479,20 @@ class Engine:
             return "handled", f"{subject}: needs approval; no approval tool, so with a person"
         if existing is None and self.store.claim(ap.key, "request_approval", self.version):
             try:
-                res = await self.call(tool, {"channel": self.opt("APPROVAL_CHANNEL"), "subject": ap.subject or subject,
+                channel = self.opt("APPROVAL_CHANNEL") or next(iter(self.opt("CHANNELS") or []), None)
+                res = await self.call(tool, {"channel": channel, "subject": ap.subject or subject,
                                              "amount": ap.amount, "reason": ap.reason, "summary": ap.reason,
                                              **self.subject_values(subject), **ap.args, "idempotency_key": ap.key})
             except Exception as exc:
                 self.store.finish(ap.key, False, {"error": str(exc)[:500]})
+                if isinstance(exc, ToolError) or (isinstance(exc, WorldError) and not exc.retryable):
+                    # The approval request itself was refused (run 2: an unknown channel, 62 times), or cannot be
+                    # filled (no channel known at all). No money moves; a person decides, instead of the ticket
+                    # waiting for an approval that can never come.
+                    self.log({"event": "approval_refused", "subject": subject, "key": ap.key, "error": str(exc)[:300]})
+                    await self.handoff(subject, f"Needs approval ({ap.reason}), but the approval request was "
+                                                f"refused; please decide by hand.")
+                    return "handled", f"{subject}: approval request refused; with a person"
                 raise
             aid = approval_id_of(res) or ap.key
             self.store.save_approval(aid, ap.key, subject, {**ap.then.to_dict(), "_approved_amount": str(ap.amount)})

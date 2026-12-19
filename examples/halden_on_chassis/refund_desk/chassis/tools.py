@@ -156,30 +156,52 @@ def build_args(tool: str, schema: dict[str, Any] | None, values: dict[str, Any])
 
 # -- reading answers ------------------------------------------------------------------------------
 
+def _blank(v: Any) -> bool:
+    return v is None or (isinstance(v, str) and not v.strip())
+
+
 def pick(d: Any, *names: str, default: Any = None) -> Any:
+    """The first of `names` with a value. A blank string counts only when no later name has more:
+    pick({"text": "", "message": "hi"}, "text", "message") is "hi"."""
     if not isinstance(d, dict):
         return default
     low = {k.lower(): v for k, v in d.items()}
+    found: list[Any] = []
     for n in names:
         if n in d and d[n] is not None:
-            return d[n]
-        if n.lower() in low and low[n.lower()] is not None:
-            return low[n.lower()]
-    return default
+            found.append(d[n])
+        elif n.lower() in low and low[n.lower()] is not None:
+            found.append(low[n.lower()])
+    for v in found:
+        if not _blank(v):
+            return v
+    return found[0] if found else default
 
 
 WRAPPERS = ("response", "result", "data", "payload", "body")
 
 
+def _with_siblings(inner: dict[str, Any], outer: dict[str, Any], name: str) -> dict[str, Any]:
+    """The named record, with the fields beside it filling what it lacks or leaves blank. A world can send
+    {"text": "One meal was missing", "ticket": {"text": "", ...}}: the words are beside the record, not in it
+    (Larkspur run 2: every ticket read as empty, so 104 of them went to a person as "unclear")."""
+    out = dict(inner)
+    for k, v in outer.items():
+        if k != name and _blank(out.get(k)) and not _blank(v):
+            out[k] = v
+    return out
+
+
 def unwrap(raw: Any, *names: str) -> Any:
-    """{order: {...}} -> {...}, also through wrappers such as {status, response: {order: {...}}}."""
+    """{order: {...}} -> {...}, also through wrappers such as {status, response: {order: {...}}}. Fields next to
+    the named record fill the ones it lacks or leaves blank."""
     cur = raw
     for _ in range(5):
         if not isinstance(cur, dict):
             return cur
         for n in names:
             if isinstance(cur.get(n), dict):
-                return cur[n]
+                return _with_siblings(cur[n], cur, n)
         inner = next((cur[w] for w in WRAPPERS if isinstance(cur.get(w), (dict, list))), None)
         if inner is None:
             return cur

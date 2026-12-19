@@ -273,11 +273,49 @@ class Derived:
     status: dict[str, str]
     approval_channel: str | None
     domain: str
+    channels: list[str] = field(default_factory=list)
 
     def product_py(self) -> str:
         return GLUE.format(request_kinds=repr(set(self.request_kinds)), event_kinds=repr(set(self.event_kinds)),
                            subject_arg=repr(self.subject_arg), tools=json.dumps(self.tools, indent=4).replace("\n", "\n"),
-                           status=json.dumps(self.status), channel=repr(self.approval_channel))
+                           status=json.dumps(self.status), channel=repr(self.approval_channel),
+                           channels=repr(list(self.channels)))
+
+
+# A team chat channel someone named ("in #accounts"); a letter first, so "#12" (an order) and "C#" are not channels.
+_NAMED_CHANNEL = re.compile(r"(?<![\w&/])#([A-Za-z][\w.-]{0,60})")
+_CHANNEL_NAME = re.compile(r"^#?[A-Za-z0-9][\w.-]{0,79}$")
+
+
+def channels_named(mold: dict[str, Any]) -> list[str]:
+    """The team chat channels the client's people named anywhere in the mold, in order of first mention. Never
+    invented: Larkspur run 2's builder made up "team" and the world refused all 783 of its posts."""
+    out: list[str] = []
+    for m in _NAMED_CHANNEL.finditer(json.dumps(mold, ensure_ascii=False, default=str)):
+        name = m.group(1).rstrip(".-")
+        if name.lower() not in {o.lower() for o in out}:
+            out.append(name)
+    return out
+
+
+def approval_channel_of(mold: dict[str, Any], tools: list[dict[str, Any]], named: list[str]) -> str | None:
+    """The approval channel: the mold's value when it is a channel name (not a tool name, not a sentence such as
+    run 2's "teamchat_request_approval; the decision arrives as a webhook"); else a channel named in the money
+    section; else one named next to an approval; else None (the chassis then tries the named channels)."""
+    money = mold.get("money") or {}
+    said = str(money.get("approval_channel") or "").strip()
+    tool_names = {str(t.get("name") or "").lower() for t in tools}
+    if _CHANNEL_NAME.match(said) and said.lstrip("#").lower() not in tool_names:
+        return said.lstrip("#")
+    for text in (said, json.dumps(money, ensure_ascii=False, default=str)):
+        m = _NAMED_CHANNEL.search(text)
+        if m:
+            return m.group(1).rstrip(".-")
+    blob = json.dumps(mold, ensure_ascii=False, default=str)
+    for m in _NAMED_CHANNEL.finditer(blob):
+        if re.search(r"approv", blob[max(0, m.start() - 160):m.end() + 160], re.I):
+            return m.group(1).rstrip(".-")
+    return None
 
 
 def derive(mold: dict[str, Any], tools: list[dict[str, Any]], subject_arg: str | None = None) -> Derived:
@@ -288,9 +326,10 @@ def derive(mold: dict[str, Any], tools: list[dict[str, Any]], subject_arg: str |
         payload = next((p for k in mold.get("request_kinds") or [] if k.get("kind") in req
                         for p in k.get("payload") or [] if str(p).endswith("_id") and p in all_args), None)
         subject_arg = payload or subject_arg or "ticket_id"
-    channel = str((mold.get("money") or {}).get("approval_channel") or "").strip().lstrip("#") or None
+    named = channels_named(mold)
+    channel = approval_channel_of(mold, tools, named)
     return Derived(req or ["ticket.created"], ev, subject_arg, roles, status_words(tools, roles.get("status")),
-                   channel, str((mold.get("product") or {}).get("name") or "a customer service desk"))
+                   channel, str((mold.get("product") or {}).get("name") or "a customer service desk"), named)
 
 
 GLUE = '''"""The product module the chassis runs (app/chassis/CHASSIS.md). Written by the harness, not the builder: the
@@ -311,6 +350,7 @@ SUBJECT_ARG = {subject_arg}
 TOOLS = {tools}
 STATUS = {{**{{"done": "solved", "waiting": "waiting_on_customer", "person": "with_person"}}, **{status}}}
 APPROVAL_CHANNEL = {channel}
+CHANNELS = {channels}  # the team chat channels the client's people named; the chassis tries them on channel_unknown
 
 FIELDS, SAFETY, DOMAIN = _reading.FIELDS, _reading.SAFETY, _reading.DOMAIN
 keyword_reading = _reading.keyword_reading
@@ -814,7 +854,9 @@ class Builder:
         d = self.derived
         assert d is not None
         user = (self.context() + f"\n# WHAT THE HARNESS ALREADY KNOWS\nrequest kinds {d.request_kinds}; tools by role "
-                f"{d.tools}; status words {d.status}; approval channel {d.approval_channel}\n\nPlan the build.")
+                f"{d.tools}; status words {d.status}; approval channel {d.approval_channel}; team chat channels people "
+                f"named {d.channels or 'none'} (a message to the team uses one of these names exactly; never invent "
+                f"a channel name)\n\nPlan the build.")
         reply = await self.hub.chat(self.role, user, system=P.ANALYSE_SYSTEM, schema=ANALYSE_SCHEMA,
                                     max_tokens=12000, temperature=0, purpose="build.analyse")
         plan = reply.data

@@ -55,10 +55,12 @@ DOC_TOOL = re.compile(r"polic|doc|handbook|kb_|faq|guide|manual|wiki|playbook|so
 # The areas every delivery needs answers on. The planner asks about each one that can apply to this client.
 SLOTS: list[tuple[str, str]] = [
     ("success", "how the client measures success, and what must never happen"),
-    ("handoff", "what must always go to a person instead of being decided by the app"),
+    ("handoff", "what must always go to a person instead of being decided by the app, and the exact team chat "
+                "channel name each kind of handoff is posted in"),
     ("core_rules", "each business rule the app applies, with its exact numbers"),
     ("boundaries", "the edges of every number: is exactly the limit inside or outside; which day counts as day 0"),
-    ("money", "money: limits, approvals (above what, by whom, where), fees, caps, rounding, and where the money "
+    ("money", "money: limits, approvals (above what, by whom, in which channel, by its exact name), fees, caps, "
+              "rounding, and where the money "
               "goes (back to the original payment method? as credit?)"),
     ("identification", "what the app needs to identify the customer, order or item, and what to do when it is missing"),
     ("exceptions", "special cases and exceptions to the main rules"),
