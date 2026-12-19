@@ -483,3 +483,31 @@ async def test_an_error_with_no_message_is_tried_again_not_taken_as_final() -> N
         await w.call("refuse", {})
     assert caught.value.retryable is False and sent.count("refuse") == 1
     await w.aclose()
+
+
+async def test_no_more_than_the_limit_of_world_calls_run_at_once() -> None:
+    # Sim Hours, 19 Dec: simultaneous updates of one run made the server rebuild it; bursts of calls made it worse
+    import asyncio
+    import json
+
+    import httpx
+
+    from chassis.world import WorldClient
+    now = {"in": 0, "max": 0}
+
+    async def world(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body.get("method") != "tools/call":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {}})
+        now["in"] += 1
+        now["max"] = max(now["max"], now["in"])
+        await asyncio.sleep(0.01)
+        now["in"] -= 1
+        env = {"ok": True, "data": {"n": body["params"]["arguments"]["n"]}, "error": None}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"],
+                                         "result": {"content": [{"type": "text", "text": json.dumps(env)}]}})
+
+    w = WorldClient("http://world/mcp", "t", transport=httpx.MockTransport(world), max_in_flight=3)
+    got = await asyncio.gather(*(w.call("orders_get", {"n": i}) for i in range(12)))
+    await w.aclose()
+    assert [g["n"] for g in got] == list(range(12)) and now["max"] == 3

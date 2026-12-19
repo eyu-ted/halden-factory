@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -107,8 +108,12 @@ def inner_failure(value: Any) -> tuple[bool, Any] | None:
 class WorldClient:
     def __init__(self, mcp_url: str, token: str, *, log_path: Path | None = None, who: str = "factory",
                  timeout: float = 30.0, attempts: int = 5, base_delay: float = 0.5,
-                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+                 transport: httpx.AsyncBaseTransport | None = None, max_in_flight: int | None = None) -> None:
         self.url, self.token, self.who = mcp_url, token, who
+        # At most this many tool calls in flight at once (CHASSIS_WORLD_MAX_IN_FLIGHT, default 4). Sim Hours,
+        # 19 Dec: "when the simulation and your agent update the same long run at the same moment, the server
+        # rebuilds that run"; Larkspur run 2 fired bursts of ~60 calls a minute into that. Retry waits hold no slot.
+        self._gate = asyncio.Semaphore(max(1, max_in_flight or int(os.environ.get("CHASSIS_WORLD_MAX_IN_FLIGHT", "4"))))
         self.log_path, self.attempts, self.base_delay = log_path, attempts, base_delay
         self.http = httpx.AsyncClient(timeout=timeout, transport=transport)
         self.session_id: str | None = None
@@ -188,7 +193,9 @@ class WorldClient:
         for attempt in range(1, attempts + 1):
             started = time.time()
             try:
-                result = await self._rpc("tools/call", {"name": name, "arguments": arguments})
+                async with self._gate:
+                    started = time.time()
+                    result = await self._rpc("tools/call", {"name": name, "arguments": arguments})
                 if result.get("isError"):
                     text = json.dumps(tool_result(result), default=str)
                     raise WorldError(f"{name}: {text[:500]}", retryable=_looks_retryable(text),
