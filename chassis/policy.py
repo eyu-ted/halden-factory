@@ -44,10 +44,14 @@ class Policy:
 
     @property
     def approval_limit(self) -> Decimal | None:
-        """Money above this waits for a person's approval (exactly this does not). None: no limit known."""
+        """Money above this waits for a person's approval (exactly this does not). None: no limit known. A value
+        with no number in it ("not stated", "unknown": discovery's words for an answer it never got) is no limit
+        known too, never a crash: the plan's own approval step and the other guards still hold."""
         for name in ("approval_limit", "money.approval_limit"):
-            if self.params.get(name) not in (None, ""):
-                return self.number(name)
+            raw = self.params.get(name)
+            if raw in (None, "") or not re.search(r"\d", str(raw)):
+                continue
+            return self.number(name)
         return None
 
 

@@ -357,6 +357,16 @@ def test_exactly_the_limit_needs_no_approval(limit, amount, needs):
     assert (refused is not None) is needs
 
 
+@pytest.mark.parametrize("raw", ["not stated", "unknown", "not stated; refunds above any limit need approval", ""])
+def test_a_limit_the_team_never_gave_is_no_limit_known_not_a_crash(raw):
+    # Larkspur run 1 (19 Dec): discovery wrote approval_limit: not stated; every gate case crashed in limit_for
+    assert Policy("v1", None, {"approval_limit": raw}).approval_limit is None
+    assert Policy("v1", None, {"approval_limit": raw, "money.approval_limit": "$75"}).approval_limit == D("75")
+    step = Step("money", "pay", {}, "k", amount=D("21.00"))
+    assert guard.check(step, Plan("r", [], [step]), Policy("v1", None, {"approval_limit": raw}).approval_limit,
+                       False) is None
+
+
 def test_the_web_app_answers_health_and_deliver(tmp_path):
     from starlette.testclient import TestClient
 
