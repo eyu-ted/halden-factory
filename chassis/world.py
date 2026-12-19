@@ -64,6 +64,18 @@ def _looks_retryable(text: str) -> bool:
     return any(s in t for s in ("503", "unavailable", "timeout", "timed out", "try again", "temporarily"))
 
 
+def _rpc_error_retryable(err: Any) -> bool:
+    """A JSON-RPC error worth another try: the retry words, an internal error (-32603, "internal"), or one with no
+    message at all. Larkspur run 2 (19 Dec): the world answered "tools/call: " with an empty message while it was
+    failing; taken as final, the product's read said "not found" and dropped real tickets. Another try never
+    doubles a write (every write carries its idempotency key); a real refusal comes with a message."""
+    if not isinstance(err, dict):
+        return _looks_retryable(str(err))
+    code = err.get("code")
+    return (_looks_retryable(str(err)) or not str(err.get("message") or "").strip()
+            or code in (-32603, "internal", "INTERNAL"))
+
+
 FAILED_STATUSES = {"error", "failed", "failure", "unavailable", "timeout", "busy", "rate_limited"}
 RETRY_WORDS = {"unavailable", "timeout", "busy", "rate_limited"}
 
@@ -137,7 +149,7 @@ class WorldClient:
         body = _parse_body(resp, rid)
         if "error" in body:
             err = body["error"]
-            raise WorldError(f"{method}: {err.get('message')}", retryable=_looks_retryable(str(err)), data=err)
+            raise WorldError(f"{method}: {err.get('message')}", retryable=_rpc_error_retryable(err), data=err)
         return body.get("result")
 
     async def initialize(self) -> dict[str, Any]:
@@ -187,7 +199,9 @@ class WorldClient:
                     if value.get("ok") is False:
                         err = value.get("error")
                         raise WorldError(f"{name}: {json.dumps(err, default=str)[:500]}",
-                                         retryable=_looks_retryable(json.dumps(err, default=str)), data=err)
+                                         retryable=(_looks_retryable(json.dumps(err, default=str)) or
+                                                    (isinstance(err, dict) and err.get("code") == "internal")),
+                                         data=err)
                     value = value.get("data") if value.get("data") is not None else {}
                 failure = inner_failure(value)  # an outage or a refusal reported inside an ok envelope
                 if failure is not None:

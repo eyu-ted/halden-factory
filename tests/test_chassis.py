@@ -444,3 +444,42 @@ def test_a_plan_whose_total_disagrees_with_its_payments_is_logged_for_the_gate(t
     assert mismatches(desk) == [{"category": "amount_mismatch",
                                  "detail": "the plan states 250.00 but its money steps pay 258.00"}]
     assert mismatches(tmp_path / "none.jsonl") == []
+
+
+async def test_an_error_with_no_message_is_tried_again_not_taken_as_final() -> None:
+    # Larkspur run 2 (19 Dec): while failing, the world answered tools/call with an empty error message; taken as
+    # final, the product's read said "not found" and dropped real tickets
+    import json
+
+    import httpx
+
+    from chassis.world import WorldClient
+    sent: list[str] = []
+
+    def world(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        method = body.get("method")
+        if method != "tools/call":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {}})
+        name = body["params"]["name"]
+        sent.append(name)
+        if name == "refuse":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"],
+                                             "error": {"code": -32602, "message": "unknown ticket field"}})
+        if sent.count(name) == 1:
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32000, "message": ""}})
+        if sent.count(name) == 2:
+            env = {"ok": False, "data": None, "error": {"code": "internal", "message": "the call failed"}}
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"],
+                                             "result": {"content": [{"type": "text", "text": json.dumps(env)}]}})
+        env = {"ok": True, "data": {"ticket": {"id": "LR-1"}}, "error": None}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"],
+                                         "result": {"content": [{"type": "text", "text": json.dumps(env)}]}})
+
+    w = WorldClient("http://world/mcp", "t", transport=httpx.MockTransport(world), base_delay=0)
+    assert await w.call("helpdesk_get_ticket", {"ticket_id": "LR-1"}) == {"ticket": {"id": "LR-1"}}
+    assert sent == ["helpdesk_get_ticket"] * 3  # empty message, then "internal", then the answer
+    with pytest.raises(WorldError) as caught:  # a real refusal says why: final at once, never retried
+        await w.call("refuse", {})
+    assert caught.value.retryable is False and sent.count("refuse") == 1
+    await w.aclose()
