@@ -297,6 +297,10 @@ GLUE = '''"""The product module the chassis runs (app/chassis/CHASSIS.md). Writt
 constants come from the mold and the world's tools; the logic is the builder's (facts.py, rules.py, replies.py)
 and reading.py."""
 
+import importlib as _importlib
+import pkgutil as _pkgutil
+from pathlib import Path as _Path
+
 from app import facts as _facts
 from app import reading as _reading
 from app import rules as _rules
@@ -311,7 +315,12 @@ APPROVAL_CHANNEL = {channel}
 FIELDS, SAFETY, DOMAIN = _reading.FIELDS, _reading.SAFETY, _reading.DOMAIN
 keyword_reading = _reading.keyword_reading
 
-for _mod in (_facts, _rules):
+# A hook the builder wrote in a module of its own (app/events.py, app/schedule.py) counts too; facts.py and
+# rules.py come first. (Larkspur runs 1-2: on_schedule sat in such a module and the weekly job never ran.)
+_OTHERS = [_importlib.import_module("app." + _m.name)
+           for _m in sorted(_pkgutil.iter_modules([str(_Path(__file__).parent)]), key=lambda m: m.name)
+           if not _m.ispkg and _m.name not in ("product", "facts", "rules", "reading")]
+for _mod in (_facts, _rules, *_OTHERS):
     for _name in ("subject_of", "gather", "text_of", "choices_of", "describe", "decide", "business_key",
                   "on_rejected", "on_schedule", "on_event", "refusal_code"):
         if hasattr(_mod, _name) and _name not in globals():

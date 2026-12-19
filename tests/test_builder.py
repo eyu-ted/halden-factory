@@ -326,3 +326,31 @@ def test_each_choice_says_what_it_means_to_the_reader() -> None:
     d = ns["FIELDS"]["reason"]["description"]
     assert d.startswith("why they return it. Choices: changed_mind = they no longer want it")
     assert "wrong_item = we sent a different item" in d
+
+
+def test_a_hook_in_a_module_of_the_builders_own_reaches_the_product(tmp_path: Path) -> None:
+    # Larkspur runs 1-2: the builder wrote on_schedule in app/events.py (then app/schedule.py); product.py read
+    # hooks from facts.py and rules.py only, so the weekly packing report never ran
+    import sys
+
+    from factory.builder import Derived
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "__init__.py").write_text("", encoding="utf-8")
+    (app / "facts.py").write_text("async def gather(ctx, subject):\n    return {}\n", encoding="utf-8")
+    (app / "rules.py").write_text("def decide(facts, reading, policy, now):\n    return 'rules'\n"
+                                  "async def on_event(ctx, kind, payload, now):\n    return ('handled', 'rules')\n",
+                                  encoding="utf-8")
+    (app / "reading.py").write_text("FIELDS, SAFETY, DOMAIN = {}, [], 'x'\n"
+                                    "def keyword_reading(text, choices=None):\n    return {}\n", encoding="utf-8")
+    (app / "events.py").write_text("async def on_schedule(ctx, kind, payload, now):\n    return ('handled', 'weekly')\n"
+                                   "async def on_event(ctx, kind, payload, now):\n    return ('handled', 'events')\n",
+                                   encoding="utf-8")
+    d = Derived(["ticket.created"], [], "ticket_id", {"status": "set_status"}, {"done": "solved"}, None, "a desk")
+    (app / "product.py").write_text(d.product_py(), encoding="utf-8")
+    code = ("import asyncio; from app import product as p; "
+            "print(p.on_schedule.__module__, p.on_event.__module__, p.decide.__module__, "
+            "asyncio.run(p.on_schedule(None, 'schedule.weekly', {}, None))[1])")
+    out = subprocess.run([sys.executable, "-c", code], cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["app.events", "app.rules", "app.rules", "weekly"]  # rules.py wins a clash
