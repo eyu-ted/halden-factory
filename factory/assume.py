@@ -18,6 +18,7 @@ app's world_calls.jsonl hold the real shapes for the first change order.
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,33 @@ that system would give. Rules:
   returns sent every check to a person).
 - The SECOND record of a tool differs in one way the rules care about (one outside a limit, one flag set).
 Answer JSON only: {"records": [{"tool": ..., "args": {...}, "response": ...}, ...]}."""
+
+
+PER_ITEM = re.compile(r"\b(item|meal|line|product|part|dish|box item)(?:'s|s')?\s+(price|cost)\b"
+                      r"|\bprice of (?:the|each|one|that) (?:item|meal|line|product|part|dish)\b"
+                      r"|\bper (?:item|meal|line|product|part)\b", re.I)
+PRICE_KEY = re.compile(r"price|cost|amount", re.I)
+
+
+def per_item_rules(mold: dict[str, Any] | None) -> list[str]:
+    """Rule ids whose words pay or credit the price of ONE item (so a record must list items with prices)."""
+    out = []
+    for r in (mold or {}).get("rules") or []:
+        words = " ".join(str(r.get(k) or "") for k in ("title", "text")) + " " + json.dumps(r.get("numbers") or [])
+        if PER_ITEM.search(words):
+            out.append(str(r.get("id")))
+    return out
+
+
+def has_priced_lines(x: Any) -> bool:
+    """True when some answer holds a list of records with a price-like field (an order's lines)."""
+    if isinstance(x, list):
+        if any(isinstance(i, dict) and any(PRICE_KEY.search(str(k)) for k in i) for i in x):
+            return True
+        return any(has_priced_lines(i) for i in x)
+    if isinstance(x, dict):
+        return any(has_priced_lines(v) for v in x.values())
+    return False
 
 
 def missing_reads(fixtures_dir: Path) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -112,6 +140,26 @@ async def assume_samples(hub: Any, fixtures_dir: Path, *, mold: dict[str, Any] |
     except Exception as exc:  # noqa: BLE001 - assumed samples help; their absence must not stop a build
         return {"assumed": [], "note": f"model failed: {type(exc).__name__}: {str(exc)[:200]}"}
     records = valid_records((reply.data or {}).get("records"), needed)
+    priced = per_item_rules(mold)
+    if priced and records and not has_priced_lines([r["response"] for r in records]):
+        # run 5: the rules paid "the meal's price" but the assumed order held only a total, so builder and examiner
+        # both worked from the total (the examiner invented an orders_get.meal_price field) and every refund was
+        # the whole order. Asked again once, by the harness, with the rule ids that need the lines.
+        try:
+            again = await hub.chat(role, [
+                {"role": "user", "content": user},
+                {"role": "assistant", "content": json.dumps(reply.data, default=str)},
+                {"role": "user", "content": f"Rules {', '.join(priced)} pay the price of one item, but no record lists "
+                 "items with their prices. Send ALL the records again, with the record that holds the amounts "
+                 "(the order) carrying a list of its lines: each line with its own id, name, kind, price and "
+                 "quantity, the line prices adding up to the total with any fee as its own line."}],
+                system=SYSTEM, schema=RECORDS, max_tokens=8000, temperature=0, purpose="assume.samples.lines",
+                loose_schema=True)
+            better = valid_records((again.data or {}).get("records"), needed)
+            if better and has_priced_lines([r["response"] for r in better]):
+                records = better
+        except Exception:  # noqa: BLE001 - the first answer stands
+            pass
     done: dict[str, int] = {}
     for r in records:
         f = needed[r["tool"]]

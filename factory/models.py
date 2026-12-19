@@ -16,6 +16,8 @@ Routing is by ROLE, not by model name, so the same code works whatever models a 
   strong    planning, discovery, the mold, the build plan
   cheap     bulk work, the app's message reader
   builder   the coding agent (strong unless MODEL_BUILDER says otherwise)
+  planner   the builder's few deciding calls: the build plan and the repairs from the gate's hints (the builder
+            unless MODEL_PLANNER names a stronger model; a handful of calls, so a dearer model costs little)
   examiner  the hidden checks: the strongest model of a DIFFERENT family from the builder's
   reader    reading customer messages at run time (cheap)
 Roles are filled from what the source offers, by name; MODEL_<ROLE> (a model id) overrides one.
@@ -53,7 +55,7 @@ try:  # prices are optional: without PyYAML every model is simply unpriced
 except ImportError:  # pragma: no cover
     yaml = None  # type: ignore[assignment]
 
-ROLES = ("strong", "cheap", "builder", "examiner", "reader")
+ROLES = ("strong", "cheap", "builder", "examiner", "reader", "planner")
 GEMINI_OPENAI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1"
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
@@ -457,6 +459,8 @@ class ModelHub:
                     return m
             # not offered by this source (an order's gateway, say): the automatic choice, never a failed run
             self._override_missing = getattr(self, "_override_missing", set()) | {f"MODEL_{role.upper()}={override}"}
+        if role == "planner":  # unnamed: the builder itself
+            return await self.model_for("builder")
         auto = [m for m in cat if not m.opt_in] or cat  # opt-in models only when named (or alone)
         ranked = sorted(auto, key=lambda m: (-strength(m.id), m.id))
         if role in ("strong", "builder"):

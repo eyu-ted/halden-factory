@@ -20,6 +20,11 @@ models:
     source: >-
       NVIDIA's free API publishes no price. Stand-in: OpenRouter host 'ModelRun' $0.05 in / $0.16 out
       (openrouter.ai/nvidia/nemotron-3.5-lightning, read 2026-12-10; copied from routed-harness/plugin/prices.yaml)
+  - match: "claude-sonnet-5\\.5"
+    input: 2.00
+    output: 10.00
+    source: >-
+      openrouter.ai/api/v1/models, 'anthropic/claude-sonnet-5.5' pricing (prompt/completion), read 2026-12-19
   - match: "claude-haiku-5\\.5"
     input: 0.10
     output: 0.50

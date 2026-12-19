@@ -121,8 +121,78 @@ class Jail:
             except subprocess.TimeoutExpired as exc:
                 return 1, f"the tests did not finish within {TEST_TIMEOUT_S} s: {str(exc.stdout or '')[-2000:]}"
         code, out = await asyncio.to_thread(go)
+        missing = self.undefined()
+        if missing:  # run 5: a job used WorldError without importing it; no test reached it, the gate crashed on it
+            code = code or 1
+            out = ("UNDEFINED NAMES (each one raises NameError when that line runs; import or define it):\n"
+                   + "\n".join(f"{m}" for m in missing) + "\n\n" + out)
         self._log("run_tests", " ".join(paths or ["(all)"]), code == 0, summary=summary_line(out))
         return code == 0, out
+
+    def undefined(self) -> list[str]:
+        """Names the module's own code (app/, not the chassis) uses but never binds anywhere in that file."""
+        out = []
+        for path in self.list("app"):
+            if not path.endswith(".py") or path.startswith(READ_ONLY):
+                continue
+            try:
+                src = (self.repo / path).read_text(encoding="utf-8")
+            except OSError:
+                continue
+            out += [f"{path}:{line}: name '{name}' is not defined" for name, line in undefined_names(src)]
+        return out
+
+
+def undefined_names(src: str) -> list[tuple[str, int]]:
+    """(name, line) for each name a file loads but binds nowhere in the file and Python does not provide.
+
+    Deliberately loose (one set of bound names for the whole file, not per scope), so it never flags working code;
+    type annotations are skipped (with postponed annotations they are never evaluated). A file that does not parse
+    is left to pytest, which reports the SyntaxError itself."""
+    import builtins
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return []
+    bound = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__spec__", "__path__", "__builtins__"}
+    skip: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+            if not isinstance(node, ast.ClassDef):
+                a = node.args
+                for arg in a.posonlyargs + a.args + a.kwonlyargs + [x for x in (a.vararg, a.kwarg) if x]:
+                    bound.add(arg.arg)
+                    if arg.annotation is not None:
+                        skip |= {id(n) for n in ast.walk(arg.annotation)}
+                if node.returns is not None:
+                    skip |= {id(n) for n in ast.walk(node.returns)}
+        elif isinstance(node, ast.Lambda):
+            a = node.args
+            bound |= {arg.arg for arg in a.posonlyargs + a.args + a.kwonlyargs + [x for x in (a.vararg, a.kwarg) if x]}
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for al in node.names:
+                if al.name == "*":
+                    return []  # a star import can bind anything
+                bound.add(al.asname or al.name.split(".")[0])
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bound.add(node.id)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bound |= set(node.names)
+        elif isinstance(node, ast.AnnAssign):
+            skip |= {id(n) for n in ast.walk(node.annotation)}
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bound.add(node.rest)
+    seen: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in bound
+                and id(node) not in skip and node.id not in seen):
+            seen[node.id] = node.lineno
+    return sorted(seen.items(), key=lambda x: x[1])
 
 
 def norm_path(path: str) -> str:
@@ -757,6 +827,7 @@ class Builder:
                  order: dict[str, Any] | None = None, log_dir: Path, ledger: Path | None = None,
                  product: str = "", role: str = "builder") -> None:
         self.hub, self.repo, self.mold = hub, Path(repo), mold
+        self.live_note = ""  # set for a change order when the live app's real records differ (factory/live.py)
         self.tools = tool_list(tools)
         self.fixtures, self.order = fixtures, order or mold.get("order") or {}
         self.log_dir, self.ledger, self.product, self.role = Path(log_dir), ledger, product, role
@@ -857,13 +928,13 @@ class Builder:
                 f"{d.tools}; status words {d.status}; approval channel {d.approval_channel}; team chat channels people "
                 f"named {d.channels or 'none'} (a message to the team uses one of these names exactly; never invent "
                 f"a channel name)\n\nPlan the build.")
-        reply = await self.hub.chat(self.role, user, system=P.ANALYSE_SYSTEM, schema=ANALYSE_SCHEMA,
+        reply = await self.hub.chat(self.plan_role, user, system=P.ANALYSE_SYSTEM, schema=ANALYSE_SCHEMA,
                                     max_tokens=12000, temperature=0, purpose="build.analyse")
         plan = reply.data
         gaps = plan_gaps(plan, self.mold)
         if gaps:
             self.report.problems.append(f"the first plan had gaps, sent back once: {gaps[:6]}")
-            again = await self.hub.chat(self.role, [
+            again = await self.hub.chat(self.plan_role, [
                 {"role": "user", "content": user}, {"role": "assistant", "content": json.dumps(plan)},
                 {"role": "user", "content": "Fix these gaps and send the whole plan again:\n- " + "\n- ".join(gaps)}],
                 system=P.ANALYSE_SYSTEM, schema=ANALYSE_SCHEMA, max_tokens=12000, temperature=0,
@@ -938,13 +1009,20 @@ class Builder:
             out.append(f"=== FILE: {path} ===\n{self.jail.read(path)}\n=== END FILE ===")
         return "\n\n".join(out)
 
-    async def ask_files(self, user: str, purpose: str, want: list[str] | None = None) -> tuple[dict[str, str], str]:
+    @property
+    def plan_role(self) -> str:
+        """The build plan and the gate repairs go to the planner role (the builder unless MODEL_PLANNER is set)."""
+        return "planner" if self.role == "builder" else self.role
+
+    async def ask_files(self, user: str, purpose: str, want: list[str] | None = None,
+                        role: str | None = None) -> tuple[dict[str, str], str]:
         """One model answer with files; a cut-off answer is asked again once, for the missing files only."""
-        reply = await self.hub.chat(self.role, user, system=P.CODE_SYSTEM + "\n\n" + P.EXAMPLE,
+        role = role or self.role
+        reply = await self.hub.chat(role, user, system=P.CODE_SYSTEM + "\n\n" + P.EXAMPLE,
                                     max_tokens=CODE_TOKENS, temperature=0, purpose=purpose)
         files, cut = parse_files(reply.text)
         if cut:
-            again = await self.hub.chat(self.role, [
+            again = await self.hub.chat(role, [
                 {"role": "user", "content": user}, {"role": "assistant", "content": reply.text},
                 {"role": "user", "content": f"Your answer was cut off in {cut}. Send only those files again, complete "
                                             "and shorter (fewer comments, fewer tests)."}],
@@ -952,7 +1030,7 @@ class Builder:
             more, _ = parse_files(again.text)
             files.update(more)
         if not files:  # it described the fix instead of writing it (seen with Haiku): ask once for the files
-            again = await self.hub.chat(self.role, [
+            again = await self.hub.chat(role, [
                 {"role": "user", "content": user}, {"role": "assistant", "content": reply.text},
                 {"role": "user", "content": "Now write that change: send every file you change, complete, as "
                                             "=== FILE: <path> === ... === END FILE === blocks. Nothing else."}],
@@ -1019,7 +1097,7 @@ class Builder:
         user = (self.context() + f"\n# BUILD PLAN\n{json.dumps(self.plan, indent=1)[:8000]}\n\n"
                 f"# THE MODULE NOW\n{self.current_files()}\n\n# WHAT THE HIDDEN CHECKS FOUND\n"
                 + "\n".join(f"- {h}" for h in hints[:25]) + "\n\n" + P.GATE_REPAIR_NOTE)
-        got, model = await self.ask_files(user, f"build.repair#gate-{n}")
+        got, model = await self.ask_files(user, f"build.repair#gate-{n}", role=self.plan_role)
         self.save(got)
         self.report.repairs += 1
         rules = sorted({r for h in hints for r in re.findall(r"\b[A-Z]{1,3}\d{1,3}\b", h.split(":")[0])})
@@ -1049,8 +1127,9 @@ class Builder:
                                                        "new_rules", "applies_to")}, indent=1, default=str)
         user = (self.context() + f"\n# BUILD PLAN\n{json.dumps(self.plan, indent=1)[:8000]}\n\n"
                 f"# THE MODULE NOW\n{self.current_files()}\n\n# THE CHANGE ORDER (now in THE MOLD as a new policy "
-                f"version)\n{what}\n\n" + P.CHANGE_NOTE)
-        got, model = await self.ask_files(user, f"build.change#{n}")
+                f"version)\n{what}\n\n" + P.CHANGE_NOTE
+                + (f"\n\n# REAL RECORDS FROM THE LIVE SYSTEM\n{self.live_note}" if self.live_note else ""))
+        got, model = await self.ask_files(user, f"build.change#{n}", role=self.plan_role)
         self.save(got)
         self.report.repairs += 1
         sha = await self.commit(f"Change order: {str(change.get('summary') or 'new policy version')[:70]}",

@@ -30,6 +30,13 @@ prove it, with the expected outcome (and amount, to the cent, from the mold's nu
 - business_key: how two requests about the same business thing (for example the same order lines) get the same \
 key, so a second request gets the same plan and nothing is paid twice.
 - notes: anything the mold leaves open and the default you will build.
+
+Amounts per item: when a rule pays or credits the price of ONE item, meal, line or part ("at the meal's price",
+"the item's cost"), the facts must hold the record's lines (each with its id, name, kind, price and quantity: a
+list type), choices_of must offer those lines, and an "ids" reading field picks which line(s) the customer means.
+The amount is that line's price times the count affected, never the record's total (run 5 refunded whole orders:
+the plan had no lines). When a record has no lines, the rule cannot price one item: say in notes what the rules
+or defaults do then (ask, or pass to a person), and never fall back to the total.
 """
 
 CODE_SYSTEM = """You write Python 3.12 for one product module that runs on a chassis (CHASSIS.md below). The \
@@ -82,6 +89,7 @@ reader: give each choice its common wordings (for example "tags still on", "stil
 would get, to the cent, worked out by the same rules and numbers as the payment would be (fees and bonuses \
 included), so the customer can choose. Such an offer moves no money yet and ends in the WAITING status (the \
 customer's answer comes later), never a solved or closed one. Test the amount in the reply text and the status.
+13. An amount for one item, meal, line or part is that line's price (times the count affected) from the record's lines, found through the reading's ids field over choices_of; never the order's total or the amount paid unless the rule says the whole order. Parse lines tolerantly (lines/items/meals; price/unit_price/amount; name/item/title; qty/quantity, default 1; a price may be a string such as "12.50" or integer cents per the descriptions). With no lines, or no line the customer's words match, do not guess the amount: ask which item (reply, waiting status) or pass to a person where the rules say so. Test an order of several lines where the total differs from the line paid.
 """
 
 GATE_REPAIR_NOTE = """The client's hidden checks ran your module end to end against a world built from the real \

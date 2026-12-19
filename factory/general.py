@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from factory.live import add_live_samples, live_note
 from factory import chassis_kit, logs
 from factory import mold as moldlib
 from factory import pipeline as P
@@ -231,11 +232,17 @@ async def make_change(hub: Any, repo: Path, make_dir: Path, work: Path, text: st
     rep.mold = new_mold = apply_change(mold, change, order)
     tools = json.loads((repo / "world_tools.json").read_text(encoding="utf-8"))
     fixtures = repo / "fixtures" if (repo / "fixtures").is_dir() else None
+    live = add_live_samples(fixtures, make_dir.parent / "logs") if fixtures else {}  # fix 15: real records
+    if log and live:
+        log({"event": "live_samples", "tools": live})
     b = Builder(hub, repo, mold=new_mold, tools=tools, fixtures=fixtures,
                 order={"order_id": order.get("order_id"), "run_id": order.get("run_id")}, log_dir=make_dir / "logs",
                 ledger=ledger, product=product)
     b.resume()
-    if change["needs_code"]:
+    b.live_note = live_note(fixtures, live) if fixtures else ""
+    if b.live_note and not change["needs_code"]:
+        rep.problems.append("numbers-only change, but the real records differ from the assumed ones: code edited")
+    if change["needs_code"] or b.live_note:
         await b.step("build.change", lambda: b.change_edit(change, 1))
     else:
         moldlib.write(repo, new_mold)
