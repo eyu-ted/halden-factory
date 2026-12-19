@@ -77,6 +77,14 @@ def _rpc_error_retryable(err: Any) -> bool:
             or code in (-32603, "internal", "INTERNAL"))
 
 
+def _says_run_ended(err: Any) -> bool:
+    """Sim Hours answers {"code": "run_ended", "message": "the run has ended"} once a run is over."""
+    if isinstance(err, dict) and str(err.get("code") or "").lower() == "run_ended":
+        return True
+    t = str(err).lower()
+    return "run_ended" in t or "the run has ended" in t
+
+
 FAILED_STATUSES = {"error", "failed", "failure", "unavailable", "timeout", "busy", "rate_limited"}
 RETRY_WORDS = {"unavailable", "timeout", "busy", "rate_limited"}
 
@@ -121,6 +129,7 @@ class WorldClient:
         self.ids = itertools.count(1)
         self.ready = False
         self._init_lock = asyncio.Lock()
+        self.ended = False  # the world said run_ended: no more calls (see _run_ended)
 
     async def aclose(self) -> None:
         await self.http.aclose()
@@ -154,6 +163,9 @@ class WorldClient:
         body = _parse_body(resp, rid)
         if "error" in body:
             err = body["error"]
+            if _says_run_ended(err):
+                self._run_ended()
+                raise WorldError(f"{method}: run_ended: {err.get('message')}", retryable=False, data=err)
             raise WorldError(f"{method}: {err.get('message')}", retryable=_rpc_error_retryable(err), data=err)
         return body.get("result")
 
@@ -186,6 +198,9 @@ class WorldClient:
     async def call(self, name: str, arguments: dict[str, Any] | None = None, *, retry: bool = True) -> Any:
         """Call one world tool. Retries 503-style failures with backoff; the caller supplies the
         idempotency_key for anything that changes the world, so a retry can never act twice."""
+        if self.ended:  # the run is over: answering it again would only add load on Sim Hours
+            raise WorldError(f"{name}: run_ended (the run has ended; no call made)", retryable=False,
+                             data={"code": "run_ended"})
         await self.initialize()
         arguments = arguments or {}
         attempts = self.attempts if retry else 1
@@ -198,6 +213,9 @@ class WorldClient:
                     result = await self._rpc("tools/call", {"name": name, "arguments": arguments})
                 if result.get("isError"):
                     text = json.dumps(tool_result(result), default=str)
+                    if _says_run_ended(text):
+                        self._run_ended()
+                        raise WorldError(f"{name}: run_ended: {text[:300]}", retryable=False, data=tool_result(result))
                     raise WorldError(f"{name}: {text[:500]}", retryable=_looks_retryable(text),
                                      data=tool_result(result))
                 value = tool_result(result)
@@ -205,6 +223,9 @@ class WorldClient:
                 if isinstance(value, dict) and "ok" in value and ("data" in value or "error" in value):
                     if value.get("ok") is False:
                         err = value.get("error")
+                        if _says_run_ended(err):
+                            self._run_ended()
+                            raise WorldError(f"{name}: run_ended: the run has ended", retryable=False, data=err)
                         raise WorldError(f"{name}: {json.dumps(err, default=str)[:500]}",
                                          retryable=(_looks_retryable(json.dumps(err, default=str)) or
                                                     (isinstance(err, dict) and err.get("code") == "internal")),
@@ -230,6 +251,20 @@ class WorldClient:
             await asyncio.sleep(min(8.0, self.base_delay * 2 ** (attempt - 1)))
         assert last is not None
         raise last
+
+    def _run_ended(self) -> None:
+        """Stop calling the world, and leave RUN_ENDED next to the call log for the harness, which then stops every
+        app and itself. Sim Hours, 19 Dec: "Stop your harness as soon as a run ends ... harnesses that keep calling
+        after their run has finished add load for everyone." (Larkspur run 2's app made 140 calls after it ended.)"""
+        if self.ended:
+            return
+        self.ended = True
+        if self.log_path is not None:
+            try:
+                Path(self.log_path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(self.log_path).parent / "RUN_ENDED").write_text(f"{time.time()}\n", encoding="utf-8")
+            except OSError:
+                pass
 
     def _log(self, name: str, args: dict[str, Any], attempt: int, started: float, *, ok: bool, result: Any) -> None:
         if self.log_path is None:

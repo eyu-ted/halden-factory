@@ -511,3 +511,34 @@ async def test_no_more_than_the_limit_of_world_calls_run_at_once() -> None:
     got = await asyncio.gather(*(w.call("orders_get", {"n": i}) for i in range(12)))
     await w.aclose()
     assert [g["n"] for g in got] == list(range(12)) and now["max"] == 3
+
+
+async def test_run_ended_stops_every_later_call_and_leaves_a_mark(tmp_path) -> None:  # noqa: ANN001
+    # Larkspur run 2 (19 Dec): Sim Hours answered run_ended and the app kept retrying (140 calls after the end)
+    import json
+
+    import httpx
+
+    from chassis.world import WorldClient
+    sent: list[str] = []
+
+    def world(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body.get("method") != "tools/call":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {}})
+        sent.append(body["params"]["name"])
+        env = {"ok": False, "data": None, "error": {"code": "run_ended", "message": "the run has ended"},
+               "grade": {"composite": 52}}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"],
+                                         "result": {"content": [{"type": "text", "text": json.dumps(env)}]}})
+
+    log = tmp_path / "logs" / "1.1.0" / "world_calls.jsonl"
+    w = WorldClient("http://world/mcp", "t", transport=httpx.MockTransport(world), base_delay=0, log_path=log)
+    with pytest.raises(WorldError) as first:
+        await w.call("helpdesk_get_ticket", {"ticket_id": "LR-1"})
+    assert first.value.retryable is False and sent == ["helpdesk_get_ticket"]  # not retried
+    assert (log.parent / "RUN_ENDED").exists()
+    with pytest.raises(WorldError) as later:
+        await w.call("payments_refund", {"amount": 12})
+    assert later.value.retryable is False and sent == ["helpdesk_get_ticket"]  # no network call at all
+    await w.aclose()

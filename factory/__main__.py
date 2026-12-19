@@ -38,6 +38,11 @@ async def serve() -> None:
         print("relay worker: off (SIMHOURS_RELAY_KEY or SIMHOURS_RELAY_URL not set)")
     if not settings.secret:
         print("note: SIMHOURS_SIGNING_SECRET is not set; the HTTPS /mcp door refuses every call (401).")
+    from factory import run_end
+
+    if run_end.enabled():
+        jobs.append(run_end.watch_run_end(factory, settings.data_dir))
+        print("run-end watchdog: on (when an app hears run_ended, the apps stop and the harness exits)")
     print(f"front door on http://{settings.host}:{settings.port}/mcp  (health: /health)")
     await asyncio.gather(*jobs)
 
