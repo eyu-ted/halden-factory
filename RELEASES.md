@@ -72,6 +72,7 @@ Requests served, by version (deliveries): 1.0.0: 339, 1.1.0: 7.
 | Stage | What it is | Outcome | Commit |
 |---|---|---|---|
 | release | first release (mark_build_complete) | ok | `f92a90d2d0e0` |
+| report_change_live | change order live | ok | `772238e948ef` |
 
-Requests served, by version (deliveries): 1.0.0: 145.
+Requests served, by version (deliveries): 1.0.0: 156, 1.1.0: 259.
 

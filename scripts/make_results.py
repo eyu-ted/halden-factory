@@ -35,10 +35,10 @@ RUNS = [
      "live; change switched, report hit a 503; Sim Hours outage from 11:20 UTC"),
     ("01a28e8c-a118-70ba-9f08-5234a273fbb5", "larkspur-pantry", "Sat 19 Dec", "general", 2, "non_existent",
      "Sim Hours failed every call from 13:48 UTC; ended by us in discovery ($0.002 spent)"),
-    ("01a28eff-b010-775f-a268-828ff166a627", "larkspur-pantry", "Sat 19 Dec", "general", 43, "",
+    ("01a28eff-b010-775f-a268-828ff166a627", "larkspur-pantry", "Sat 19 Dec", "general", 43, "non_existent",
      "fixes 8-10 in; Sim Hours down from about 16:32 UTC; change build failed, 1.0.0 kept serving"),
-    ("01a28f60-99cb-7655-a0e0-4600cf3c27fa", "larkspur-pantry", "Sat 19 Dec", "general", None, "",
-     "builder on Gemini Flash-Lite (OpenRouter credit nearly spent); still running when this file was written, Sim Hours down from about 17:53 UTC"),
+    ("01a28f60-99cb-7655-a0e0-4600cf3c27fa", "larkspur-pantry", "Sat 19 Dec", "general", 62, "average",
+     "builder on Gemini Flash-Lite (OpenRouter credit nearly spent); live at 17:47; change 1.1.0 switched at 18:12 and reported; best Larkspur run"),
 ]
 
 
