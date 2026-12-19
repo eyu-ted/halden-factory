@@ -1,0 +1,92 @@
+# Claims, evidence and known gaps
+
+Each claim names the file that does it and the test or record that shows it. Figures come from logs, not memory.
+Where something is not done or not proven, it says so under **Known gaps**.
+
+Record files named `records/...` are copies of each run's build records (mold, checks, gate record), taken out of
+the git-ignored `data/` folder for this submission.
+
+## What the harness does
+
+| # | Claim | Where | Evidence |
+|---|---|---|---|
+| 1 | It builds an app for a client it has never seen, from the order alone: no template, no question list, no client checks. | [factory/general.py](factory/general.py) | Larkspur ranked run 2: 1.0.0 live about 20 minutes after the run started (11:00 to 11:20 UTC); rehearsals 5 and 6 went live on the fake Halden world |
+| 2 | Discovery cites the answer behind every rule; a number must appear in its source; a rule nobody stated becomes a marked default with a reason. | [factory/discovery.py](factory/discovery.py), [factory/mold.py](factory/mold.py) | `tests/test_discovery.py`; `conversations/<run>/`; Larkspur run 2: 60 questions, 8 new facts, `records/larkspur-run2/mold.yaml` |
+| 3 | The builder writes only business code, in a jail: it cannot write the chassis, the glue or the contract test, and cannot read the checks. | [factory/builder.py](factory/builder.py) (`Jail`) | `tests/test_builder.py`; run 2's builder log shows 3 refused writes to `app/product.py` |
+| 4 | Hidden checks are written by a different model family from the builder's, from the mold and real records, never from the code. | [factory/examiner.py](factory/examiner.py), [factory/models.py](factory/models.py) (role `examiner`) | preflight: builder anthropic, examiner google; `records/larkspur-run2/CHECKS.md` |
+| 5 | The gate runs every case end to end in its own process; money cases 3 times (clean, outage, failed writes); invariants on every run; the builder gets rule-level hints, never cases. | [factory/gate.py](factory/gate.py), [factory/gate_runner.py](factory/gate_runner.py) | `tests/test_gate.py`; `records/larkspur-run2/GATE.md` (10 of 15 pass, 1 set aside) |
+| 6 | Code decides money. The chassis guard refuses a payment above what is left, or above the approval limit without an approval on record, whatever the product code says. | [chassis/guard.py](chassis/guard.py), [chassis/engine.py](chassis/engine.py) | `tests/test_chassis.py` (guard, mismatch, exactly-the-limit) |
+| 7 | Exactly once: the front door answers a repeated `request_id` with its first answer; the app claims a business key before any write and sends it as the `idempotency_key`. | [factory/frontdoor.py](factory/frontdoor.py), [chassis/store.py](chassis/store.py) | contract check rules `idempotent` and `duplicate_message` passed (19 Dec, 09:16 and 10:59 UTC); `tests/test_chassis.py` |
+| 8 | A change order is applied while live: a new policy version from the order's time, change cases, the gate, v2 beside v1, one-write switch, held requests sent to v2, v1 drained and retired. | [factory/change.py](factory/change.py), [factory/general.py](factory/general.py) | `tests/test_change.py` (end to end from a fresh context); Larkspur run 2: 1.1.0 built, gated, deployed and switched live, 1.0.0 retired (the final report then met a Sim Hours outage: see gaps) |
+| 9 | Every model call is logged without its prompt; a stage's ledger row is the sum of its calls. | [factory/models.py](factory/models.py) | `ledger/model_calls.jsonl`, `ledger/<product>.jsonl`; `python scripts/routing_report.py` |
+| 10 | Routing is by role, and each routing change has a measured reason. | [factory/models.py](factory/models.py) | [docs/ROUTING.md](docs/ROUTING.md) (3 changes with before/after figures) |
+| 11 | A person signs off the checks during the build (D4). | `CHECKS.md` from [factory/examiner.py](factory/examiner.py) | signed in the ranked runs by the trainee |
+| 12 | The front door meets Factory contract v1. | [factory/frontdoor.py](factory/frontdoor.py), [factory/relay.py](factory/relay.py) | Sim Hours contract check 9/9 on the relay endpoint (19 Dec) |
+
+## Results so far
+
+| Run | Path | Result |
+|---|---|---|
+| Halden interim, Wed 16 Dec (4 ranked runs) | template | 88, 0, 97, **98** (98 submitted) |
+| Rehearsal 4 (fake Halden world, hidden holdout) | general | not released (43% of gate cases) |
+| Rehearsal 5 | general | live; holdout 9 of 27 |
+| Rehearsal 6 | general | live; holdout 17 of 27; change built, failed at its last call (fixed) |
+| Larkspur ranked run 1, Sat 19 Dec | general | **9**: not released (every gate case crashed: see below) |
+| Larkspur ranked run 2, Sat 19 Dec | general | live; change switched; score pending at the time of writing. Sim Hours' worlds failed from about 11:20 UTC (status post: "slow stretches ... we've found the cause") |
+
+Model cost with our own keys (OpenRouter): run 1 $0.24; run 2 about $0.33. Sim Hours did not measure cost
+("not measured: the run used no model gateway").
+
+## What the ranked runs taught us
+
+Each fix is general (it would matter for any client), has a test, and was made between runs, never during one.
+
+| # | What went wrong | Fix | Commit |
+|---|---|---|---|
+| 1 | Run 1: discovery never heard a refund limit and wrote `approval_limit: not stated`; the chassis read that as a number and crashed on every gate case, so repairs saw only the crash. | A limit with no number is "no limit known"; the plan's own approval step and the guard still hold. Replaying run 1's own app: 5 of 27 pass instead of 0. | `32c5021` |
+| 2 | Run 2: "Refunds of €300.00 or more need my approval" came as the answer to a confirmation question about something else, after the mold was written, and stayed in `uncited_facts`. | Late facts go to one model call that places them (limit, rules, settled defaults); "X or more" puts X itself behind approval. | `3b51ed8` |
+| 3 | Runs 1-2: the builder wrote the weekly packing-report job in a module of its own, which `app/product.py` never read; the job never ran. | `app/product.py` collects hooks from every builder module. Replaying run 2's app: the job's case passes. | `88fce22` |
+| 4 | Run 2: during the outage the world sent errors with an empty message; they were taken as final and the product's read said "ticket not found", dropping real tickets. | An error with no message, or an internal one, is tried again. | `87320da` |
+| 5 | Run 2: 1.1.0 was live, then `report_change_live` met a 503 and the change order was marked failed. | Final reports keep trying through an outage for up to 10 minutes. | `428e1eb` |
+| 6 | Run 2: every deferred ticket retried at once (about 60 world calls a minute) into an overloaded Sim Hours. | At most 4 world calls in flight per app. | `3f5621d` |
+
+## Known gaps
+
+**In what the apps do** (seen in rehearsals or the gate; the gate names the failing rules in `GATE.md`):
+- A build can go live with known failing rules under the 30% release rule. The money guard holds on any build,
+  but tickets under a failing rule can be answered wrongly. Run 2 shipped with 5 of 15 cases failing (approval on
+  spoiled items, a rejected approval, the packing report, a repeated approval decision, skips).
+- Rule logic the repairs did not reach in rehearsal 6: a late-return offer paid credit at once instead of waiting;
+  a defect refunded instead of replaced first; kit-part pricing; an approval flow that asked for no approval.
+- The builder sometimes ends with one of its own tests failing (run 2: the scheduled-job contract test, fixed by
+  #3 for later runs).
+
+**In discovery:**
+- About half of the answers are stock replies (run 2: 28 of 60) because questions reach people outside their
+  area. Run 1 heard 4 of 7 hidden requirements (Sim Hours' discovery axis).
+- When the world has no records yet, the samples are **assumed** (marked so). They can differ from the real shapes.
+- The examiner and the mold can disagree (run 2: the examiner expected small refunds without approval while the
+  mold, missing the €300 limit, sent every refund to approval). The referee settles it and can be wrong.
+
+**Proven by tests, not yet in a full ranked run:** fixes 2-6 above (tested with scripted models and replays of
+run 2's own app).
+
+**Operations:**
+- The harness ran on a laptop through the relay. If the laptop sleeps (closing the lid), the run stops; the harness
+  holds off idle sleep only.
+- The run-time reader uses a free-tier model (NVIDIA); when it fails, keyword reading takes over.
+- During the Sim Hours outage on 19 Dec, run 2's tickets were deferred and retried; some were dropped before fix #4.
+
+**Not done in this submission:**
+- The sandbox image (F2): postponed by 10 Academy to the following week.
+- Product repos pushed by a GitHub App (D2): the harness makes a git repo per product with one commit per issue
+  (naming issue, run, order and stage), but the App was not set up, so they are not pushed by the harness.
+- `RELEASES.md`, `RESULTS.md` and a mutation-test record are not generated yet.
+- In the sandbox nobody would sign `CHECKS.md`; the sign-off would be automatic and is not a person's.
+
+## A note to a client
+
+The harness will build you a working desk in under half an hour from a conversation with your team, and it will
+not move money it cannot justify: limits, approvals and "pay once" are enforced in code the agent cannot change.
+Expect it to hand more tickets to your people than you would like at first, and to miss rules nobody told it about.
+Read the checks it shows you before it goes live; they are the fastest way to see what it understood.

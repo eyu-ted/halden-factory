@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import re
 import time
 import traceback
@@ -23,7 +24,12 @@ from factory.store import Store
 
 # What the stage loop can route to. Wednesday: a template build (no coding agent) and Gemini for
 # discovery and for reading tickets. Friday adds Pi + pi-route (Week 1).
-HARNESSES = ["template-build"]
+def harnesses() -> list[str]:
+    """What builds the apps, as describe reports it: our own coding-agent loop (factory/builder.py) on the general
+    path; a copy of the proven Halden desk with FACTORY_PATH=template."""
+    if os.environ.get("FACTORY_PATH", "general").strip().lower() == "template":
+        return ["template-build"]
+    return ["factory-builder (own agent loop, factory/builder.py)"]
 
 
 class DescribeOut(BaseModel):
@@ -107,7 +113,7 @@ class Factory:
     def describe(self) -> DescribeOut:
         models = self.hub.describe_models() if self.hub is not None else self.models
         return DescribeOut(contract_version="1", name=HARNESS_NAME, version=HARNESS_VERSION,
-                           repo_url=self.settings.repo_url, harnesses=HARNESSES, models=models)
+                           repo_url=self.settings.repo_url, harnesses=harnesses(), models=models)
 
     def submit_order(self, order: dict[str, Any]) -> SubmitOrderOut:
         first = self.store.order_answer(order["order_id"])

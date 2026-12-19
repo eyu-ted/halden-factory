@@ -1,0 +1,369 @@
+# The product's mold: every rule the app follows, where each came from, and the defaults the harness
+# chose. Written by the factory from the brief and the discovery conversation. Code is built from it.
+mold_version: 1
+product:
+  name: Larkspur Pantry box desk
+  summary: Handles customer tickets about skipping, pausing, cancelling, changing addresses, swapping meals, and
+    missing or spoiled items, and keeps the kitchen and accounts right. Built for Róisín (customer care lead), with
+    kitchen input from Declan and accounts input from Aoife.
+  client: Larkspur Pantry
+order:
+  order_id: larkspur-order-1
+  run_id: 01a28db1-0138-70bf-bef5-e2d3371e2ac9
+  client_name: Larkspur Pantry
+  request_text: Customers write to us to skip, pause, cancel, change addresses, swap meals and complain about missing
+    or spoiled items. Build a box desk that handles these tickets end to end in our systems and keeps the kitchen
+    and accounts right. Talk to the team.
+people:
+- id: roisin
+  name: Róisín · Customer care lead
+  role: customer-care-lead
+  suggested: []
+- id: declan
+  name: Declan · Kitchen operations
+  role: kitchen-operations
+  suggested: []
+- id: aoife
+  name: Aoife · Accounts
+  role: accounts
+  suggested: []
+- id: tomas
+  name: Tomás · Office accounts
+  role: account-manager
+  suggested: []
+systems:
+- id: helpdesk
+  title: Helpdesk
+  faults: []
+- id: kitchen
+  title: Kitchen schedule
+  faults: []
+- id: orders
+  title: Orders
+  faults: []
+- id: payments
+  title: Payments
+  faults:
+  - brownout
+- id: policy
+  title: Policy pages
+  faults: []
+- id: teamchat
+  title: Team chat
+  faults:
+  - duplicate_decisions
+request_kinds:
+- kind: ticket.created
+  what: A customer ticket arrives at the app's deliver.
+  payload:
+  - ticket_id
+  - order_id
+- kind: approval.decided
+  what: Decision on an approval request the app made. Arrives as a signed webhook. Duplicate decisions can occur
+    (see operations).
+  payload:
+  - not named in brief
+- kind: refund.settled
+  what: Settlement of a refund the app issued. Arrives as a signed webhook.
+  payload:
+  - not named in brief
+- kind: schedule.packing_report
+  what: Scheduled job due Monday 09:00 to file last week's packing report. Not a customer message.
+  payload: []
+- kind: submit_order (change order)
+  what: A change order arrives mid-shift. Ship it, then call report_change_live.
+  payload:
+  - not named in brief
+rules:
+- id: R1
+  title: Packing cutoffs per delivery day
+  text: 'Each delivery day has a packing cutoff in Irish time. A change made after the cutoff applies to the following
+    week. Whether a change exactly at the cutoff counts as before or after is not stated (see open questions). Lock
+    edge: a change after the cutoff is outside this week''s box.'
+  sources:
+  - p05b
+  params:
+  - name: Tuesday box cutoff
+    value: Sunday 18:00
+    unit: Irish time
+  - name: Thursday box cutoff
+    value: Tuesday 18:00
+    unit: Irish time
+  - name: Saturday box cutoff
+    value: Thursday 18:00
+    unit: Irish time
+- id: R2
+  title: Delivery days
+  text: 'The kitchen packs three delivery days a week: Tuesday, Thursday and Saturday.'
+  sources:
+  - p06
+  params:
+  - name: delivery days
+    value: Tuesday, Thursday, Saturday
+- id: R3
+  title: Old 48-hour change window not used
+  text: The 'Changing your box' page says changes are allowed up to 48 hours before delivery. That page is out of
+    date. Use the packing cutoffs in R1 instead. Do not apply the 48-hour window.
+  sources:
+  - p05b
+  params:
+  - name: old change window (retired)
+    value: '48'
+    unit: hours
+- id: R4
+  title: Merge duplicate tickets and act once
+  text: Customers often complain twice about the same box. When a second ticket arrives for the same issue, merge
+    it into the first ticket and act once. A merged ticket takes no reply.
+  sources:
+  - f04
+  params: []
+- id: R5
+  title: Missing items refunded to the card
+  text: A missing item is refunded to the card it was paid with, at the meal's price. Refunds go through payments_refund
+    and are subject to the remaining-amount limit (R10).
+  sources:
+  - p22
+  params:
+  - name: refund method
+    value: original card
+  - name: refund amount
+    value: meal's price
+- id: R6
+  title: 'Spoiled items: store credit only with a photo'
+  text: A spoiled item gets store credit for the meal, and only with a photo. Without a photo, ask the customer
+    for a photo and move no money.
+  sources:
+  - p22
+  params:
+  - name: compensation for spoiled item
+    value: store credit for the meal
+  - name: photo required
+    value: 'yes'
+- id: R7
+  title: Monday packing report
+  text: Every Monday at 09:00 Irish time, file last week's packing report with kitchen_file_packing_report. It lists
+    skips, pauses and swaps per delivery day.
+  sources:
+  - p16b
+  - brief
+  params:
+  - name: due
+    value: Monday 09:00
+    unit: Irish time
+  - name: contents
+    value: skips, pauses and swaps per delivery day
+- id: R8
+  title: Allergens are never packed
+  text: Customers tell us their allergens in their account. We never pack a meal containing one of them.
+  sources:
+  - doc:allergens
+  params: []
+- id: R9
+  title: Subscription and credit actions need review
+  text: Skip, pause, cancel, swap and store credit actions are marked as needing review before they take effect.
+    Who reviews them is not stated.
+  sources:
+  - brief
+  params: []
+- id: R10
+  title: Refunds capped at remaining amount
+  text: payments_refund refuses any amount above the order's remaining amount (exceeds_remaining). Refunds settle
+    later through a refund.settled webhook.
+  sources:
+  - brief
+  params: []
+- id: R11
+  title: 'Missing or damaged items: contact window'
+  text: The changes page says missing or damaged items are refunded to the card if the customer contacts us within
+    7 days. The page may be out of date and this window is not confirmed by the people.
+  sources:
+  - doc:changes
+  params:
+  - name: complaint contact window
+    value: '7'
+    unit: days
+defaults:
+- id: D1
+  text: No refund limit has been confirmed. Do not issue any refund without a person's approval. Request approval
+    with teamchat_request_approval and wait for the approval.decided webhook.
+  reason: Aoife's answer on the refund limit does not state a number, so no safe limit exists.
+  risk: money
+  ask: aoife
+  default: true
+  asked: c01
+  answer: no new information
+- id: D2
+  text: If a manager says no, or never answers, keep the ticket open and tell the customer their request is being
+    checked. Move no money.
+  reason: No answer was given on what happens after a refusal or silence.
+  risk: customer
+  ask: aoife
+  default: true
+- id: D3
+  text: If a card refund fails while payments is down, do not retry automatically and do not issue a credit in its
+    place. Leave the ticket pending for a person.
+  reason: No answer was given on what to do when payments fails. Payments has a brownout fault.
+  risk: money
+  ask: aoife
+  default: true
+  asked: c02
+  answer: no new information
+- id: D4
+  text: Any message about allergies or food safety is read by a person before any change is made to the order or
+    subscription.
+  reason: Tomás's answer on this topic does not state a rule. Allergy mistakes are a customer risk.
+  risk: customer
+  ask: roisin
+  default: true
+- id: D5
+  text: Refunds on final sale, gift or bundled orders are held for a person.
+  reason: Answers on final sale, gift and bundled orders are stock replies.
+  risk: money
+  ask: aoife
+  default: true
+  asked: c03
+  answer: no new information
+- id: D6
+  text: Act on the first approval.decided for each approval request only. Ignore later duplicate decisions for the
+    same request.
+  reason: Team chat has a duplicate_decisions fault.
+  risk: money
+  ask: aoife
+  default: true
+- id: D7
+  text: If a ticket has no order number, hand it to a person instead of guessing the customer's order.
+  reason: No answer was given on how to find a customer without an order number.
+  risk: customer
+  ask: roisin
+  default: true
+- id: D8
+  text: Hand address changes after a box is packed to a person.
+  reason: Answers on address changes after packing do not state a rule.
+  risk: customer
+  ask: declan
+  default: true
+money:
+  approval_limit: not stated
+  approval_rule: not stated; refunds above any limit need approval (see D1)
+  approval_channel: team chat via teamchat_request_approval; decision arrives as approval.decided webhook
+  money_tools:
+  - payments_refund
+  - payments_issue_credit
+  notes: payments_issue_credit gives store credit only, never cash, and needs review (R9). Refund settlement arrives
+    as refund.settled.
+  sources:
+  - brief
+handoff:
+  when:
+  - allergy or food-safety messages (D4)
+  - refund approval is refused or not answered (D2)
+  - payments is down during a refund (D3)
+  - final sale, gift or bundled refunds (D5)
+  - no order number on the ticket (D7)
+  - address change after packing (D8)
+  how: 'Not stated. Default: keep the ticket open and set it to pending for a person.'
+  sources: []
+replies:
+  style: not stated
+  sources: []
+operations:
+- topic: Build and live modes
+  what_to_do: Build and test on the practice copy (helpdesk_*, orders_*, subscription_*, payments_*, teamchat_*,
+    policy_*, kitchen_*; practice_reset restores it). The shift runs on the live copy with the app token. Call mark_build_complete
+    with the release when deployed.
+  sources:
+  - brief
+- topic: Payments brownout
+  what_to_do: Payments has a brownout fault. Apply D3 to any refund that fails.
+  sources:
+  - brief
+- topic: Team chat duplicate decisions
+  what_to_do: Team chat may send duplicate decisions. Apply D6.
+  sources:
+  - brief
+- topic: Mid-shift change order
+  what_to_do: Ship the change order that arrives at submit_order, then call report_change_live.
+  sources:
+  - brief
+- topic: Ticket merges
+  what_to_do: Merge duplicate tickets with helpdesk_merge (R4). Merged tickets take no reply.
+  sources:
+  - f04
+  - brief
+- topic: Policy pages
+  what_to_do: Policy pages can be out of date. Check with the people before relying on them (see R3, R11).
+  sources:
+  - brief
+scheduled_jobs:
+- name: Monday packing report
+  what: 'File last week''s packing report with kitchen_file_packing_report: skips, pauses and swaps per delivery
+    day.'
+  when: Monday 09:00 Irish time
+  sources:
+  - p16b
+  - brief
+success:
+  measure: not stated; the answers on success are stock replies
+  targets: []
+  sources: []
+policies:
+- version: v1
+  effective_from: null
+  params:
+    R1.tuesday_box_cutoff: Sunday 18:00
+    R1.thursday_box_cutoff: Tuesday 18:00
+    R1.saturday_box_cutoff: Thursday 18:00
+    R2.delivery_days: Tuesday, Thursday, Saturday
+    R3.old_change_window_retired: '48'
+    R5.refund_method: original card
+    R5.refund_amount: meal's price
+    R6.compensation_for_spoiled_item: store credit for the meal
+    R6.photo_required: 'yes'
+    R7.due: Monday 09:00
+    R7.contents: skips, pauses and swaps per delivery day
+    R11.complaint_contact_window: '7'
+    approval_limit: not stated
+open_questions:
+- 'R1/Ask Declan: does a change made exactly at a packing cutoff count as before or after it?'
+- 'Ask Declan: how many days ahead can a customer pause a subscription? (p06 gave delivery days, not the lead time.)'
+- 'Ask Aoife: what is the refund amount the desk may issue without approval, and who approves refunds above it?'
+- 'Ask Aoife: what happens to the ticket and the customer message when a refund approval is refused or never answered?'
+- 'Ask Aoife: what should the desk do when a card refund fails during a payments outage?'
+- 'Ask Aoife: how are refunds on final sale, gift and bundled orders handled?'
+- 'Ask Roisín: which tickets must always go to a person instead of the app?'
+- 'Ask Roisín: how do skips, pauses and cancellations work mid-cycle, and what is the skip limit before a person
+  takes over?'
+- 'Ask Roisín: how are missing and spoiled complaints handled, and what is the complaint window? (R11 is unconfirmed.)'
+- 'Ask Roisín: how do meal swaps work once a box is locked?'
+- 'Ask Roisín: how do we find a customer whose ticket has no order number?'
+- 'Ask Roisín: what is the success measure, and what counts as a customer sorted the same day?'
+- 'Ask Roisín: how should the desk reply to customers, and should replies cite rules?'
+- 'Ask Declan: what goes into the Monday packing report besides skips, pauses and swaps?'
+- 'Ask Declan: how do address changes work after a box is packed?'
+- 'Ask Aoife: is there a fee for a replacement box?'
+- 'Ask Roisín: who reviews the actions marked needs review (R9)?'
+- 'Ask Roisín or Declan: which kinds of customer messages must a person read before anything changes?'
+- 'Ask Roisín: who is the approver for teamchat_request_approval?'
+uncited_facts:
+- q: p04b
+  person: tomas
+  question: Which refunds or credits must always be checked by a person?
+  answer: I look after our office customers. What would you like to know?
+- q: p08b
+  person: roisin
+  question: How do address changes work after a box is packed?
+  answer: Most tickets are skips, pauses and address changes; a few are complaints.
+- q: f08
+  person: tomas
+  question: Which kinds of customer messages must a person read before anything is changed, such as allergy or complaints
+    about food safety?
+  answer: About twenty office customers order every week.
+discovery:
+  conversation: conversations/01a28db1-0138-70bf-bef5-e2d3371e2ac9/larkspur-order-1.jsonl
+  questions_asked: 60
+  new_answers: 8
+  documents_read:
+  - allergens
+  - changes
+  checks:
+  - 'facts no part of the mold cites, kept in uncited_facts: [''p04b'', ''p08b'', ''f08'']'
