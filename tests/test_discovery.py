@@ -14,6 +14,7 @@ import yaml
 from factory import mold as moldlib
 from factory.discovery import Interview, make_context, read_documents, run_discovery, similar, suggested_queue
 from factory.models import ModelHub
+from factory.world import WorldError
 from scripts.fake_people import FACTS, HALDEN_REQUEST, HaldenPeople, halden_view
 
 LOCAL = {"GEMINI_API_KEY": "g-key", "NVIDIA_API_KEY": "n-key", "GEMINI_RPM": "0", "NVIDIA_RPM": "0"}
@@ -83,6 +84,65 @@ async def test_nobody_is_asked_the_same_question_twice_and_the_budget_holds(tmp_
     await iv.run([(f"x{i}", "=sam", [], f"Question {i} about errors?") for i in range(5)])
     assert len(iv.out) == 3 and iv.left == 0
     assert any(r.get("event") == "question_budget_spent" for r in ctx.log())
+
+
+class FlakyCtx(Ctx):
+    """Sim Hours in an outage: ask_person answers HTTP 503 (Larkspur run 3, from 13:48 UTC)."""
+
+    def __init__(self, tmp_path: Path, fail_first: int = 0, always: bool = False) -> None:
+        super().__init__(tmp_path)
+        self.fail_left, self.always = fail_first, always
+
+    async def tool(self, name: str, values: dict[str, Any]) -> Any:
+        if name == "ask_person" and (self.always or self.fail_left > 0):
+            self.fail_left -= 1
+            self.calls.append((name, values))
+            raise WorldError("ask_person: HTTP 503", retryable=True)
+        return await super().tool(name, values)
+
+
+def fake_time(iv: Interview) -> tuple[list[float], list[float]]:
+    now, waits = [0.0], []
+
+    async def sleep(s: float) -> None:
+        waits.append(s)
+        now[0] += s
+
+    iv.clock, iv.sleep = (lambda: now[0]), sleep
+    return now, waits
+
+
+async def test_an_outage_is_waited_out_and_the_same_question_asked_again(tmp_path: Path) -> None:
+    ctx = FlakyCtx(tmp_path, fail_first=3)
+    iv = Interview(ctx, halden_view())
+    _, waits = fake_time(iv)
+    await iv.run([("q01", "=ivy", [], "How are gift returns handled?")])
+    assert waits == [5.0, 10.0, 20.0]
+    assert [(a["q"], a["person_id"], a["ok"]) for a in iv.out] == [("q01", "ivy", True)]
+    assert iv.out[0]["answer"].startswith("R8 Gifts") and iv.left == 59  # the failed tries are not counted
+    assert sum(1 for r in ctx.log() if r.get("outage")) == 3
+
+
+async def test_a_long_outage_stops_the_interview_and_the_build_goes_on(tmp_path: Path) -> None:
+    ctx = FlakyCtx(tmp_path, always=True)
+    iv = Interview(ctx, halden_view())
+    _, waits = fake_time(iv)
+    got = await iv.run([(f"q{i:02d}", "=ivy", [], f"Question {i} about gifts?") for i in range(10)])
+    assert got == [] and iv.out == [] and iv.stopped == "outage"
+    assert 600 <= sum(waits) <= 600 + 60  # ten minutes of outage, then stop
+    assert any(r.get("event") == "interview_stopped" and r["why"] == "outage" for r in ctx.log())
+    asked = len(ctx.calls)
+    assert await iv.run([("q99", "=ivy", [], "One more?")]) == [] and len(ctx.calls) == asked  # no more asking
+
+
+async def test_the_interview_stops_when_its_time_is_spent(tmp_path: Path) -> None:
+    ctx = Ctx(tmp_path)
+    iv = Interview(ctx, halden_view())
+    now, _ = fake_time(iv)
+    await iv.run([("q01", "=ivy", [], "How are gift returns handled?")])
+    now[0] += 1501
+    assert await iv.run([("q02", "=sam", [], "Anything about errors?")]) == []
+    assert iv.stopped == "time" and len(iv.out) == 1
 
 
 async def test_suggested_questions_come_from_view_in_order() -> None:
@@ -444,3 +504,12 @@ def test_or_more_puts_the_limit_itself_behind_approval_and_only_once() -> None:
     assert money_of({"approval_limit": "250", "approval_rule": "above $250 waits"})["approval_limit"] == "250"
     assert money_of({"approval_limit": "250",
                      "approval_rule": "above $250; 3 or more returns go to a person"})["approval_limit"] == "250"
+
+
+def test_the_servers_own_failure_is_an_outage_but_run_ended_and_refusals_are_not() -> None:
+    from factory.world import _err_retryable
+    assert _err_retryable({"code": "internal", "message": "the call failed"})  # Larkspur run 3
+    assert _err_retryable({"code": -32603, "message": ""})
+    assert _err_retryable({"code": "busy", "message": "Service unavailable, try again"})
+    assert not _err_retryable({"code": "run_ended", "message": "the run has ended"})
+    assert not _err_retryable({"code": "person_unknown", "message": "no such person"})

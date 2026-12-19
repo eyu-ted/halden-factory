@@ -28,7 +28,9 @@ Every question and answer goes to conversations/<run>/<order>.jsonl; every model
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import re
 import time
 from typing import Any
@@ -40,6 +42,12 @@ from factory.toolargs import ToolArgError, candidates, people_of, person_id, res
 from factory.world import WorldError
 
 MAX_QUESTIONS = 60  # the world's limit per order
+# Larkspur run 3 (19 Dec): Sim Hours failed every call from 13:48 UTC; discovery kept asking, about two minutes per
+# failed question, with no end in sight while the run's token ran down. Now an outage is waited out and the same
+# question asked again (a failed ask is not counted as one of the 60); after OUTAGE_PATIENCE_S of nothing but
+# outages, or DISCOVERY_MAX_S in all, the interview stops and the build goes on with what was heard.
+OUTAGE_PATIENCE_S = float(os.environ.get("FACTORY_DISCOVERY_OUTAGE_S", "600"))
+DISCOVERY_MAX_S = float(os.environ.get("FACTORY_DISCOVERY_MAX_S", "1500"))
 MAX_PEOPLE_PER_TOPIC = 3
 MAX_HINTS_PER_PERSON = 6
 FOLLOWUP_ROOM = 12  # held back for the review's follow-up questions
@@ -151,6 +159,16 @@ class Interview:
         self.hints: dict[str, list[str]] = {}
         self.out: list[dict[str, Any]] = []
         self.n_hint = 0
+        self.clock, self.sleep = time.monotonic, asyncio.sleep  # tests use a fake clock
+        self.started: float | None = None
+        self.down_since: float | None = None  # when the current outage began (None: the world answers)
+        self.wait = 5.0
+        self.stopped: str | None = None  # why the interview stopped early ("outage", "time")
+        self.patience, self.max_s = OUTAGE_PATIENCE_S, DISCOVERY_MAX_S
+
+    def stop(self, why: str, **extra: Any) -> None:
+        self.stopped = why
+        logs.append(self.ctx.conv, {"event": "interview_stopped", "why": why, "asked": len(self.out), **extra})
 
     @property
     def left(self) -> int:
@@ -164,8 +182,16 @@ class Interview:
         limit = min(limit if limit is not None else self.max, self.max)
         queue = list(queue)
         new: list[dict[str, Any]] = []
+        if self.started is None:
+            self.started = self.clock()
         while queue:
-            qid, who, rules, text = queue.pop(0)
+            if self.stopped:
+                return new
+            if self.clock() - self.started > self.max_s:
+                self.stop("time", seconds=round(self.clock() - self.started))
+                return new
+            item = queue.pop(0)
+            qid, who, rules, text = item
             text = text.strip()[:QUESTION_CHARS]
             if skip_known and rules and all(re.fullmatch(r"R\d+", r) for r in rules) and set(rules) <= self.disclosed:
                 logs.append(self.ctx.conv, {"event": "skipped", "q": qid, "rules": rules, "why": "rule text already given"})
@@ -200,9 +226,11 @@ class Interview:
                                        "person_id": pid, "rules": rules, "question": text, "asked_at": time.time()}
                 tries += 1
                 new_hints: list[str] = []
+                t0 = self.clock()
                 try:
                     raw = await self.ctx.tool("ask_person", {"person": pid, "question": text, "order_id": self.ctx.oid,
                                                              "run_id": self.ctx.run_id})
+                    self.down_since, self.wait = None, 5.0
                     answer = answer_text(raw)
                     key = " ".join(answer.lower().split())
                     stock = non_answer(answer)
@@ -225,6 +253,20 @@ class Interview:
                             else:
                                 new_hints.append(topic)
                 except (WorldError, ToolArgError) as exc:
+                    if isinstance(exc, WorldError) and exc.retryable:  # an outage: wait, then the same question again
+                        self.down_since = t0 if self.down_since is None else self.down_since
+                        down = self.clock() - self.down_since
+                        rec.update(answer=None, error=str(exc)[:500], ok=False, new=False, outage=True,
+                                   answered_at=time.time(), next_try_s=self.wait)
+                        logs.append(self.ctx.conv, rec)  # logged, not counted: the question is asked again
+                        self.asked.discard((pid, norm))
+                        if down >= self.patience:
+                            self.stop("outage", down_s=round(down))
+                            return new
+                        await self.sleep(self.wait)
+                        self.wait = min(self.wait * 2, 60.0)
+                        queue.insert(0, item)
+                        break
                     rec.update(answer=None, error=str(exc)[:500], ok=False, new=False)
                 rec["answered_at"] = time.time()
                 if new_hints:

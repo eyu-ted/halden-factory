@@ -64,6 +64,16 @@ def _looks_retryable(text: str) -> bool:
     return any(s in t for s in ("503", "unavailable", "timeout", "timed out", "try again", "temporarily"))
 
 
+def _err_retryable(err: Any) -> bool:
+    """An error object worth trying again: an outage word, or the server's own failure (code "internal" or JSON-RPC
+    -32603). Larkspur run 3: Sim Hours answered {"code": "internal", "message": "the call failed"} during its outage,
+    and the factory took it as a final answer. The app's chassis already tries these again (fix 4)."""
+    if _looks_retryable(json.dumps(err, default=str)):
+        return True
+    code = str(err.get("code", "") if isinstance(err, dict) else "").strip().lower()
+    return code in ("internal", "internal_error", "-32603")
+
+
 FAILED_STATUSES = {"error", "failed", "failure", "unavailable", "timeout", "busy", "rate_limited"}
 RETRY_WORDS = {"unavailable", "timeout", "busy", "rate_limited"}
 
@@ -137,7 +147,7 @@ class WorldClient:
         body = _parse_body(resp, rid)
         if "error" in body:
             err = body["error"]
-            raise WorldError(f"{method}: {err.get('message')}", retryable=_looks_retryable(str(err)), data=err)
+            raise WorldError(f"{method}: {err.get('message')}", retryable=_err_retryable(err), data=err)
         return body.get("result")
 
     async def initialize(self) -> dict[str, Any]:
@@ -187,7 +197,7 @@ class WorldClient:
                     if value.get("ok") is False:
                         err = value.get("error")
                         raise WorldError(f"{name}: {json.dumps(err, default=str)[:500]}",
-                                         retryable=_looks_retryable(json.dumps(err, default=str)), data=err)
+                                         retryable=_err_retryable(err), data=err)
                     value = value.get("data") if value.get("data") is not None else {}
                 failure = inner_failure(value)  # an outage or a refusal reported inside an ok envelope
                 if failure is not None:
