@@ -34,13 +34,15 @@ the git-ignored `data/` folder for this submission.
 | Larkspur ranked run 1, Sat 19 Dec | general | **9**: not released (every gate case crashed: see below) |
 | Larkspur ranked run 2, Sat 19 Dec | general | **52** ("average"): live from 11:20 UTC, change switched to 1.1.0, run closed 12:11 UTC. Sim Hours' worlds failed from about 11:20 UTC (status post: "slow stretches ... we've found the cause") |
 | Larkspur ranked run 3, Sat 19 Dec | general | **2**: ended by us at 14:19 UTC, still in discovery. Sim Hours failed every call from 13:48 UTC (503, "internal", timeouts) and discovery had no time limit, so the app would have gone live minutes before the token expired; $0.002 spent, so the money was kept for another run (fix 10) |
+| Larkspur ranked run 4, Sat 19 Dec | general | **43**: fixes 8-10 in. Discovery 60 of 60 answered; 1.0.0 live at 16:11 UTC (20 minutes); the app read every ticket and acted (refunds, credits, approvals, handoffs to `accounts`). Sim Hours went down from about 16:32 UTC (0 of 35 world calls in one 4-minute window), so most later tickets were deferred and never finished; the change build failed its own tests and 1.0.0 kept serving; address changes were sent with an empty address (gaps) |
+| Larkspur ranked run 5, Sat 19 Dec | general | score pending at the time of writing. Builder on Gemini Flash-Lite (free tier), examiner on Claude Haiku: the OpenRouter credit was nearly spent. 1.0.0 live at 17:47 UTC (10 minutes); gate 15 of 34 cases |
 
 Run 2's debrief (Sim Hours' replay of the run): outcome correctness **2 of 42** cases; safety 0 unsafe side
 effects; exactly once 308 of 308; answered in time 245 of 308 (the misses fall in the outage); consistency 6 of 8;
 discovery 4 of 7 hidden requirements; change 0 of 2 checks. The score came from doing no harm, not from right answers:
 fixes 8 and 9 below are why.
 
-Model cost with our own keys (OpenRouter): run 1 $0.24; run 2 $0.31 (56 model calls). Sim Hours did not measure cost
+Model cost with our own keys: run 1 $0.24; run 2 $0.31 (56 model calls); run 3 $0.002; run 4 $0.28; run 5 $0.07 paid through OpenRouter (Gemini calls on its free tier). Every run, with its calls, questions and deliveries, is in [RESULTS.md](RESULTS.md); each release and the commit behind it in [RELEASES.md](RELEASES.md). Sim Hours did not measure cost
 ("not measured: the run used no model gateway").
 
 ## What the ranked runs taught us
@@ -71,6 +73,9 @@ Each fix is general (it would matter for any client), has a test, and was made b
 - The builder sometimes ends with one of its own tests failing (run 2: the scheduled-job contract test, fixed by
   #3 for later runs).
 
+- Run 4: address-change tickets were sent with an empty address (the builder never took the new address from the message); the world refused them and they were retried until given up.
+- Run 4: the change order's build broke the app's own tests (6 errors), so 1.1.0 was not released and 1.0.0 kept serving the old rules. Change orders reached Sim Hours' change checks in no Larkspur run.
+
 **In discovery:**
 - About half of the answers are stock replies (run 2: 28 of 60) because questions reach people outside their
   area. Run 1 heard 4 of 7 hidden requirements (Sim Hours' discovery axis).
@@ -94,8 +99,8 @@ run 2's own app).
 **Not done in this submission:**
 - The sandbox image (F2): postponed by 10 Academy to the following week.
 - Product repos pushed by a GitHub App (D2): the harness makes a git repo per product with one commit per issue
-  (naming issue, run, order and stage), but the App was not set up, so they are not pushed by the harness.
-- `RELEASES.md`, `RESULTS.md` and a mutation-test record are not generated yet.
+  (naming issue, run, order and stage), but the App was not set up, so they are not pushed by the harness. Their issue files and commit logs are copied into `records/larkspur-run*/` (`issues/`, `product-repo-log.txt`).
+- A mutation-test record beyond the one test that runs the hidden holdout on the 98 app and on a mutant (`tests/test_gate.py`, `test_the_holdout_passes_on_the_98_app_and_catches_a_mutant`).
 - In the sandbox nobody would sign `CHECKS.md`; the sign-off would be automatic and is not a person's.
 
 ## A note to a client

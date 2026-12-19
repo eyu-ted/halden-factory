@@ -60,6 +60,35 @@ submit_order ─> world ─> probe ─> discovery ─> assume ─> make ──�
 5. **deploy, live:** the app runs as its own process; the live pointer names it; the router
    ([factory/router.py](factory/router.py)) sends each delivery there.
 
+## Where things live: checks, product repos, records
+
+**The checks are in this harness repository, never in a product repository.** The builder works in the product repo and
+cannot read them (the jail in [factory/builder.py](factory/builder.py) refuses any path outside it).
+- **Per run, written by the examiner:** `data/products/<product>/make/examiner/` (`cases.json`, `CHECKS.md`) and the gate's
+  record `data/products/<product>/make/gate/` (`gate.json`, `GATE.md`). `data/` is the harness's working state and is
+  git-ignored; the copies kept for each Larkspur ranked run are in [records/](records/) (`CHECKS.md`, `GATE.md`, `mold.yaml`,
+  `MOLD.md` per run).
+- **The Halden checks a person approved** (template path, interim): [checks/CHECKS.md](checks/CHECKS.md), with the hidden
+  holdout used in rehearsals ([checks/halden_holdout.py](checks/halden_holdout.py)) and the fake world
+  ([checks/fake_world.py](checks/fake_world.py)).
+- **The code that runs them:** [factory/gate.py](factory/gate.py) and [factory/gate_runner.py](factory/gate_runner.py) (each
+  case end to end in its own process, against the chassis's fake world), the release rule in
+  [factory/general.py](factory/general.py) (`release_decision`).
+
+**Product repositories and issues.** For every product the harness makes a git repository
+(`workspace/products/<product>/`) under its own identity, `halden-factory <factory@halden-factory.invalid>`: the build plan
+becomes issue files (`issues/0001-...md`), and every commit names its issue, run, order, stage and model (for example
+`Repair from the gate (D2, D3, ...) (#7)` / `run=01a28f60-... order=larkspur-order-1 stage=repair model=gemini-3.5-flash-lite`).
+A release is a commit sha reported to Sim Hours (`mark_build_complete`, `report_change_live`; see [RELEASES.md](RELEASES.md)).
+These repositories are **not pushed** to GitHub: the GitHub App that would own them (D2) was not set up. The issue files
+and the full commit log of each Larkspur run's product repo are copied into [records/](records/) (`issues/`,
+`product-repo-log.txt`).
+
+**Records.** [conversations/](conversations/) (discovery, every question and answer, per run), [ledger/](ledger/) (one row
+per stage run, and every model call without its prompt), [deliveries/](deliveries/) (every request a live product
+answered, with the version that served it), [RELEASES.md](RELEASES.md) and [RESULTS.md](RESULTS.md) (both written from
+those files by [scripts/make_results.py](scripts/make_results.py)).
+
 ## A change order while live
 
 [factory/change.py](factory/change.py), `change_order` in [factory/general.py](factory/general.py): new requests

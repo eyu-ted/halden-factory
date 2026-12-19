@@ -1,0 +1,159 @@
+commit 2d287653c7e1e4b247b48cd54b94acfee673ae85
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 13:00:46 2026 +0300
+
+Repair: make every test pass after the gate repair (#6)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=repair
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit 492593ef584b39186751c7ce6878cc70876fff40
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 13:00:30 2026 +0300
+
+Repair from the gate (D1, D2, D3, D4, D5, D6, D7, D8) (#6)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=repair
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit 81cb55b0a81846743a76bec026433d045cf697b2
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:59:19 2026 +0300
+
+Repair: make every test pass after the gate repair (#6)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=repair
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit 3ddc7676fe32f1c34f3951492e12ff01beba1bef
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:58:46 2026 +0300
+
+Repair from the gate (D1, D2, D3, D4, D5, D6, D7, D8) (#6)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=repair
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit 359dfaaff186a7a75b4e71c7a3d9496aef8189e3
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:57:39 2026 +0300
+
+Repair from the gate (D1, D2, D3, D4, D5, D6, D7, D8) (#6)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=repair
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit 3763c8d5b44f29ebd12aca985546817945a0eb3e
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:56:42 2026 +0300
+
+Repair: make every test pass (#6)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=repair
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit 5d0b173275cac66892a537445db1c201a5a9c3f9
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:56:28 2026 +0300
+
+Repair: make every test pass (#6)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=repair
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit 8b2bd8d2db55b68876df9f84f75b2b4959b1a9ef
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:55:04 2026 +0300
+
+Monday packing report, scheduled job and the rest (R7, R2, D2, D6) (#5)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=implement
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit ffda856e619c7bc31900e64a9dfb07227b28405e
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:54:15 2026 +0300
+
+Repair: Subscription actions and address changes (#4)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=repair
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit b76775075dfba9a53582c76c8330bd020a5e7d39
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:53:55 2026 +0300
+
+Repair: Subscription actions and address changes (#4)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=repair
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit 26363eef5b9152dc3e10db3f5ef21d063463a346
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:53:26 2026 +0300
+
+Subscription actions and address changes (R1, R2, R3, R9, D8) (#4)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=implement
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit e10e730c3525f39d78694d924dcf21a4de56943a
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:52:23 2026 +0300
+
+Missing and spoiled items: refunds and credit (R5, R6, R10, R11, D1, D2, D3, D5, D6) (#3)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=implement
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit 3834ae0ce507ea55459343fe1b339a5231bc0d89
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:51:18 2026 +0300
+
+Merges, safety and missing-order handoff (R4, D4, D7, R8) (#2)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=implement
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit 40ff6d8f599d7d108ae141d75c6d3d0634c30376
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:50:38 2026 +0300
+
+Facts: read the world (#1)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=implement
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit a46320f9b9358a5fa36dff8b6cf6c10e457a5a2d
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:49:30 2026 +0300
+
+Build plan: types, reading fields and issues (#0)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=analyse
+model=anthropic/claude-haiku-5.5
+Written by halden-factory's builder from mold/mold.yaml.
+
+commit 35a04e2aba318f60a9d55e679721bea988bd307f
+Author: halden-factory <factory@halden-factory.invalid>
+Date: Sat Dec 19 12:48:58 2026 +0300
+
+Scaffold: chassis, mold, world tools and fixtures (#0)
+
+run=01a28db1-0138-70bf-bef5-e2d3371e2ac9 order=larkspur-order-1 stage=scaffold
+Written by halden-factory's builder from mold/mold.yaml.
+

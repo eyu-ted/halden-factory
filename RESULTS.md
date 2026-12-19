@@ -1,0 +1,32 @@
+# Results
+
+Every ranked run, with the figures from the harness's own records. Written by `scripts/make_results.py`;
+run it again to check. Scores and tiers are Sim Hours' grades (My runs); everything else is counted from
+`ledger/`, `deliveries/` and `conversations/`.
+
+| Run | Scenario | Day | Path | Score | Stages (ledger) | Model calls | Model cost (list price) | Paid via OpenRouter | Questions asked / answered / new | Deliveries | Handled | Deferred | Versions served | Note |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `01a27b94-6562` | halden-trail | Tue 15 Dec | template | **88** (high) | 21 | 0 | $0.000 | $0.000 | 14 / 14 / 0 | 70 | 66 | 4 | 1.0.1: 15, 1.0.2: 11, 1.1.0: 44 | first ranked run |
+| `01a27de0-7365` | halden-trail | Wed 16 Dec | template | **0** (non_existent) | 0 | 0 | $0.000 | $0.000 | 0 / 0 / 0 | 0 | 0 | 0 | - | reused run 1's state: no build (led to scripts/preflight.py) |
+| `01a27df0-1459` | halden-trail | Wed 16 Dec | template | **97** (high) | 12 | 0 | $0.000 | $0.000 | 60 / 60 / 26 | 72 | 66 | 6 | 1.0.0: 35, 1.1.0: 37 |  |
+| `01a27f6f-6e97` | halden-trail | Wed 16 Dec | template | **98** (high) | 12 | 0 | $0.000 | $0.000 | 60 / 60 / 20 | 72 | 65 | 7 | 1.0.0: 34, 1.1.0: 38 | submitted (interim) |
+| `01a28db1-0138` | larkspur-pantry | Sat 19 Dec | general | **9** (non_existent) | 25 | 58 | $0.241 | $0.241 | 60 / 60 / 8 | 0 | 0 | 0 | - | not released: every gate case crashed (fix 1); ended by us |
+| `01a28df5-ba37` | larkspur-pantry | Sat 19 Dec | general | **52** (average) | 37 | 56 | $0.311 | $0.311 | 60 / 60 / 8 | 326 | 37 | 289 | 1.0.0: 141, 1.1.0: 185 | live; change switched, report hit a 503; Sim Hours outage from 11:20 UTC |
+| `01a28e8c-a118` | larkspur-pantry | Sat 19 Dec | general | **2** (non_existent) | 2 | 1 | $0.002 | $0.002 | 24 / 6 / 0 | 0 | 0 | 0 | - | Sim Hours failed every call from 13:48 UTC; ended by us in discovery ($0.002 spent) |
+| `01a28eff-b010` | larkspur-pantry | Sat 19 Dec | general | **43** | 30 | 49 | $0.284 | $0.284 | 60 / 60 / 7 | 346 | 122 | 224 | 1.0.0: 339, 1.1.0: 7 | fixes 8-10 in; Sim Hours down from about 16:32 UTC; change build failed, 1.0.0 kept serving |
+| `01a28f60-99cb` | larkspur-pantry | Sat 19 Dec | general | pending | 28 | 62 | $0.413 | $0.067 | 60 / 60 / 6 | 78 | 67 | 11 | 1.0.0: 78 | builder on Gemini Flash-Lite (OpenRouter credit nearly spent) |
+
+Model cost in `ledger/model_calls.jsonl`, all rows: $1.251 over 226 calls, at list price. Calls to Gemini and NVIDIA directly used free tiers; only OpenRouter calls were paid (weekly limit $3).
+
+Deliveries: *Handled* means the first answer finished the request; *Deferred* means the first answer was "still working" (the world was slow or failing) and the request was finished in the background or not at all.
+
+## Cross-checks
+
+- `01a27b94-6562`: model-call log $0.000 vs ledger stages $0.000: agree.
+- `01a27df0-1459`: model-call log $0.000 vs ledger stages $0.000: agree.
+- `01a27f6f-6e97`: model-call log $0.000 vs ledger stages $0.000: agree.
+- `01a28db1-0138`: model-call log $0.241 vs ledger stages $0.243: agree.
+- `01a28df5-ba37`: model-call log $0.311 vs ledger stages $0.313: agree.
+- `01a28e8c-a118`: model-call log $0.002 vs ledger stages $0.000: agree.
+- `01a28eff-b010`: model-call log $0.284 vs ledger stages $0.285: agree.
+- `01a28f60-99cb`: model-call log $0.413 vs ledger stages $0.414: agree.

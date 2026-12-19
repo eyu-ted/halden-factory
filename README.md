@@ -62,7 +62,7 @@ about $0.35-0.50): `.venv\Scripts\python scripts\rehearse_general.py`.
 and writes code and tests one issue at a time inside a file jail, then repairs from test output. `describe` reports
 it as `factory-builder (own agent loop, factory/builder.py)`. No third-party coding agent is used at run time.
 
-Models are chosen by role ([factory/models.py](factory/models.py)). The settings the ranked runs used:
+Models are chosen by role ([factory/models.py](factory/models.py)). The settings Larkspur ranked runs 1-4 used:
 
 | Role | Model | Source |
 |---|---|---|
@@ -71,6 +71,8 @@ Models are chosen by role ([factory/models.py](factory/models.py)). The settings
 | examiner (a different family) | Gemini 3.5 Flash Lite | OpenRouter (paid; the free tier answered 503 too often) |
 | reader, cheap | NVIDIA Nemotron 3.5 Lightning | NVIDIA free tier |
 | fallback | Gemini 3.5 Flash Lite (free), DeepSeek v4.1 Flash | Google, OpenRouter |
+
+Ranked run 5 changed two roles, because the OpenRouter credit was nearly spent: **builder** Gemini 3.5 Flash Lite (Google, free tier) and **examiner** Claude Haiku 5.5 (OpenRouter), so the two stay in different families.
 
 An order's `model_gateway`, when it has one, takes over every role, so Sim Hours meters the cost itself.
 
@@ -82,12 +84,15 @@ An order's `model_gateway`, when it has one, takes over every role, so Sim Hours
 | `chassis/` | the app skeleton the harness copies into every product (read-only to the builder; hash-checked) |
 | `product_template/` | the proven Halden desk (`FACTORY_PATH=template`) |
 | `examples/halden_on_chassis/` | the Halden desk rebuilt on the chassis, with its tests |
-| `checks/` | the hidden Halden holdout used to judge rehearsals (never shown to the builder) |
+| `checks/` | the Halden checks a person approved, and the hidden holdout used to judge rehearsals (never shown to the builder). Where every product's checks live: [DESIGN.md](DESIGN.md#where-things-live-checks-product-repos-records) |
 | `scripts/` | preflight, rehearsals, replays, the fake Halden world and people, routing report, chassis sync |
 | `tests/` | the harness's tests |
 | `conversations/<run>/` | every discovery question and answer, per order |
 | `ledger/` | one row per stage (model, tokens, cost, time, outcome, commit) and the model-call log |
 | `deliveries/<run>.jsonl` | every delivery: request id, version that served it, status, time |
+| `records/larkspur-run*/` | per Larkspur ranked run: the mold, the examiner's `CHECKS.md`, the gate's `GATE.md`, the product repo's issues and commit log |
+| `RESULTS.md`, `RELEASES.md` | every ranked run and release, written from `ledger/`, `deliveries/` and `conversations/` by `scripts/make_results.py` |
+| `CLAIMS.md` | what the harness claims, each with the file that shows it; known gaps |
 | `data/`, `workspace/` | run state, product homes and product repos (git-ignored) |
 
 ## Credits

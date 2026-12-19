@@ -1,0 +1,355 @@
+# The product's mold: every rule the app follows, where each came from, and the defaults the harness
+# chose. Written by the factory from the brief and the discovery conversation. Code is built from it.
+mold_version: 1
+product:
+  name: Larkspur Pantry box desk
+  summary: A box desk that takes customer tickets about skips, pauses, cancels, address changes, meal swaps and
+    missing or spoiled items, acts on them in the helpdesk, orders, subscription and payments systems, routes money
+    and review decisions through team approval, and keeps the kitchen informed. Only the rules and facts below are
+    stated by the client; everything else is a flagged default or an open question.
+  client: Larkspur Pantry
+order:
+  order_id: larkspur-order-1
+  run_id: 01a28eff-b010-775f-a268-828ff166a627
+  client_name: Larkspur Pantry
+  request_text: Customers write to us to skip, pause, cancel, change addresses, swap meals and complain about missing
+    or spoiled items. Build a box desk that handles these tickets end to end in our systems and keeps the kitchen
+    and accounts right. Talk to the team.
+people:
+- id: roisin
+  name: Róisín · Customer care lead
+  role: customer-care-lead
+  suggested: []
+- id: declan
+  name: Declan · Kitchen operations
+  role: kitchen-operations
+  suggested: []
+- id: aoife
+  name: Aoife · Accounts
+  role: accounts
+  suggested: []
+- id: tomas
+  name: Tomás · Office accounts
+  role: account-manager
+  suggested: []
+systems:
+- id: helpdesk
+  title: Helpdesk
+  faults: []
+- id: kitchen
+  title: Kitchen schedule
+  faults: []
+- id: orders
+  title: Orders
+  faults: []
+- id: payments
+  title: Payments
+  faults:
+  - brownout
+- id: policy
+  title: Policy pages
+  faults: []
+- id: teamchat
+  title: Team chat
+  faults:
+  - duplicate_decisions
+request_kinds:
+- kind: ticket.created
+  what: A new customer ticket to triage and act on (delivered to the harness's deliver, then to the app).
+  payload:
+  - ticket_id
+  - order_id
+- kind: approval.decided
+  what: Decision on an approval request the app raised with teamchat_request_approval. Arrives as a signed webhook.
+    Duplicate decisions have been seen.
+  payload:
+  - not named in the brief; confirm the exact fields before building
+- kind: refund.settled
+  what: Settlement of a refund made with payments_refund. Arrives as a signed webhook.
+  payload:
+  - not named in the brief; confirm the exact fields before building
+- kind: submit_order (change order)
+  what: A change order that arrives mid-shift at submit_order. Ship it, then call report_change_live.
+  payload:
+  - not named in the brief; confirm the exact fields before building
+- kind: schedule.packing_report
+  what: Scheduled job that files the weekly packing report with the kitchen.
+  payload:
+  - week (for kitchen_file_packing_report)
+rules:
+- id: R1
+  title: Box change cutoffs by delivery day
+  text: 'Each delivery day has a packing cutoff in Irish time. Tuesday boxes close Sunday 18:00; Thursday boxes
+    close Tuesday 18:00; Saturday boxes close Thursday 18:00. A change made before the cutoff applies to that delivery.
+    A change made after the cutoff applies to the following week. Edge: the exact cutoff minute is inside or outside
+    is not stated (see open questions).'
+  sources:
+  - p08
+  params:
+  - name: Tuesday box cutoff
+    value: Sunday 18:00
+    unit: Irish time
+  - name: Thursday box cutoff
+    value: Tuesday 18:00
+    unit: Irish time
+  - name: Saturday box cutoff
+    value: Thursday 18:00
+    unit: Irish time
+  - name: Change after cutoff
+    value: applies to following week
+    unit: ''
+- id: R2
+  title: Missing or damaged item claim window
+  text: 'Customers can claim missing or damaged items by contacting us within 7 days. Edge: a claim made within
+    7 days is inside the window. Day 0 and the exact 7-day edge are not stated.'
+  sources:
+  - doc:changes
+  params:
+  - name: Claim window
+    value: '7'
+    unit: days
+- id: R3
+  title: Missing items are refunded to the card
+  text: A missing item is refunded to the card it was paid with, at the meal's price. The refund goes through an
+    approval before money moves (see money).
+  sources:
+  - p10c
+  params:
+  - name: Refund destination
+    value: card the order was paid with
+    unit: ''
+  - name: Refund amount
+    value: meal's price
+    unit: ''
+- id: R4
+  title: Spoiled items get store credit, only with a photo
+  text: A spoiled item gets store credit for the meal, and only when the customer sends a photo. Without a photo,
+    ask the customer for one and move no money. Store credit is never cash.
+  sources:
+  - p10c
+  params:
+  - name: Credit for spoiled meal
+    value: store credit for the meal
+    unit: ''
+  - name: Photo required
+    value: 'yes'
+    unit: ''
+- id: R5
+  title: Allergen safety
+  text: We never pack a meal containing one of the customer's allergens. Customers record their allergens in their
+    account.
+  sources:
+  - doc:allergens
+  params: []
+defaults:
+- id: D2
+  text: If an approval is rejected or never comes back, do not move money. Close the action as held and tell the
+    customer nothing has been paid yet.
+  reason: The answer about rejected or missing approvals was a repeat, so no rule is stated.
+  risk: money
+  ask: aoife
+  default: true
+  asked: c02
+- id: D3
+  text: During a payments brownout, do not resend a failed payments_refund. Check payments_get for the paid, refunded
+    and remaining amounts, then hold the refund and queue it for a person.
+  reason: The brownout answer was a repeat. Resending could pay twice.
+  risk: money
+  ask: aoife
+  default: true
+  asked: c03
+  answer: no new information
+- id: D4
+  text: Act once per approval id. If approval.decided arrives more than once, use teamchat_get_approval to confirm
+    status and ignore repeats.
+  reason: Team chat has a duplicate_decisions fault and no answer says how to handle it.
+  risk: money
+  ask: aoife
+  default: true
+- id: D5
+  text: If a customer asks for the same refund or credit twice, check payments_get remaining and existing credits
+    first. Do not pay the same claim twice.
+  reason: The repeat-request answer was a repeat. Use the remaining-amount check as the safe guard.
+  risk: money
+  ask: aoife
+  default: true
+- id: D6
+  text: Final sale orders and gift card orders are not refunded by the app; route them to a person.
+  reason: Final sale and gift card answers were unclear or stock replies.
+  risk: money
+  ask: aoife
+  default: true
+- id: D7
+  text: Legal threats, allergy reports and any ticket the app cannot classify go to a person.
+  reason: No answer states which tickets go to a person. Safest choice is human review.
+  risk: customer
+  ask: roisin
+  default: true
+- id: D8
+  text: Skip, pause, cancel and meal swap actions are submitted for review before they take effect.
+  reason: The subscription tools are marked as needing review in the tool list.
+  risk: customer
+  ask: roisin
+  default: true
+- id: D9
+  text: Pauses longer than the allowed length, and pauses requested before any stated notice, go to a person.
+  reason: The pause length and notice rules were not stated.
+  risk: customer
+  ask: roisin
+  default: true
+- id: D10
+  text: Replies are short, plain and polite. They do not promise anything beyond the rules above, and they do not
+    cite internal rule ids.
+  reason: No reply style was stated.
+  risk: customer
+  ask: roisin
+  default: true
+- id: D11
+  text: Do not reply to a merged ticket. Merge duplicates with helpdesk_merge and reply on the surviving ticket
+    only.
+  reason: The helpdesk tools say a merged ticket takes no reply.
+  risk: low
+  ask: roisin
+  default: true
+money:
+  approval_limit: '299.99'
+  approval_rule: 'Refunds of €300.00 or more need my approval in #accounts before money moves.'
+  approval_channel: team chat via teamchat_request_approval; the approver and channel are not stated
+  money_tools:
+  - payments_refund
+  - payments_issue_credit
+  - payments_get
+  - teamchat_request_approval
+  - teamchat_get_approval
+  notes: Refunds go to the original card at the meal's price (R3). Spoiled items get store credit only with a photo
+    (R4). Store credit is never cash. A refund above the remaining amount is refused with exceeds_remaining. Refunds
+    settle later via refund.settled.
+  sources:
+  - p10c
+  - brief
+  - c02
+  limit_said: 300.00 or more needs approval
+handoff:
+  when:
+  - Legal threats (default D7)
+  - Allergy reports (default D7)
+  - Final sale and gift card orders (default D6)
+  - Money or review cases where approval is rejected or not returned (default D2)
+  - Payments brownout refunds (default D3)
+  how: Post to the team chat channel. The channel for each handoff type was not stated, so this is an open question.
+  sources: []
+replies:
+  style: 'Not stated. Default D10: short, plain and polite.'
+  signature: ''
+  cite_rules: false
+  sources: []
+operations:
+- topic: Modes and copies
+  what_to_do: Build and test on the practice copy (helpdesk_*, orders_*, subscription_*, payments_*, teamchat_*,
+    policy_*, kitchen_*). practice_reset restores it. In phase 2, act on the live copy with the app token. When
+    deployed, call mark_build_complete with the release.
+  sources:
+  - brief
+- topic: Clock and first cutoff
+  what_to_do: The virtual clock starts Sunday 18:00 Irish time. That is exactly the Tuesday box cutoff (R1), so
+    the first decisions happen at the cutoff boundary.
+  sources:
+  - brief
+  - p08
+- topic: Payments brownout
+  what_to_do: 'Payments has a brownout fault. Follow default D3: check payments_get and hold refunds rather than
+    resending.'
+  sources:
+  - brief
+- topic: Team chat duplicate decisions
+  what_to_do: 'Team chat has a duplicate_decisions fault. Follow default D4: act once per approval id and confirm
+    with teamchat_get_approval.'
+  sources:
+  - brief
+- topic: Refund limits and settlement
+  what_to_do: payments_refund is refused above the remaining amount (exceeds_remaining). It settles later with a
+    refund.settled webhook, so do not mark a refund done until that webhook arrives.
+  sources:
+  - brief
+- topic: Merged tickets
+  what_to_do: A merged duplicate is closed and takes no reply (ticket_merged). Reply only on the surviving ticket.
+  sources:
+  - brief
+- topic: Change orders
+  what_to_do: A change order arrives mid-shift at submit_order. Ship it and then call report_change_live.
+  sources:
+  - brief
+- topic: Outdated policy page
+  what_to_do: The Changing your box page says 48 hours before delivery to skip, pause or change. This is out of
+    date. Use the cutoffs in R1 instead.
+  sources:
+  - p08
+  - doc:changes
+scheduled_jobs:
+- name: Weekly packing report
+  what: File the weekly packing report with the kitchen (kitchen_file_packing_report).
+  when: Monday 09:00 Irish time
+  sources:
+  - brief
+success:
+  measure: Not stated. The only target offered, that every customer is sorted the same day, came from stock replies
+    and is not a source.
+  targets: []
+  sources: []
+policies:
+- version: v1
+  effective_from: null
+  params:
+    R1.tuesday_box_cutoff: Sunday 18:00
+    R1.thursday_box_cutoff: Tuesday 18:00
+    R1.saturday_box_cutoff: Thursday 18:00
+    R1.change_after_cutoff: applies to following week
+    R2.claim_window: '7'
+    R3.refund_destination: card the order was paid with
+    R3.refund_amount: meal's price
+    R4.credit_for_spoiled_meal: store credit for the meal
+    R4.photo_required: 'yes'
+    approval_limit: '299.99'
+open_questions:
+- 'Q1 (roisin/declan): Is a change made at exactly the packing cutoff minute inside or outside the cutoff?'
+- 'Q2 (roisin): Which pause length is allowed, and how far ahead must a pause be requested? Is cancelling allowed
+  at any time, and with what notice?'
+- 'Q3 (roisin): Is a skip allowed up to the cutoff, and does the 48-hour window still apply?'
+- 'Q4 (roisin): Which tickets must go to a person (legal threats, allergy reports), and which team chat channel
+  gets each kind of handoff?'
+- 'Q5 (aoife): What refund or credit amount needs approval, who approves it, and what happens when an approval is
+  rejected or never returns?'
+- 'Q6 (aoife): What is the approval limit, and what should the app do during a payments brownout?'
+- 'Q7 (aoife): Are final sale and gift card orders refundable, and how?'
+- 'Q8 (aoife/roisin): Is the claim window counted from day 0 as delivery day? Is exactly 7 days still inside?'
+- 'Q9 (roisin): What reply style should customers receive? What is the success measure?'
+- 'Q10 (aoife): How should the app handle a repeat refund or credit request, and how should duplicate approval decisions
+  be handled?'
+- 'Q11 (brief): What are the exact payload fields for approval.decided, refund.settled and the submit_order change
+  order?'
+uncited_facts:
+- q: p03b
+  person: tomas
+  question: Which team chat channel gets each kind of handoff?
+  answer: I look after our office customers. What would you like to know?
+- q: p04
+  person: roisin
+  question: How many days before delivery can a customer skip a box?
+  answer: Most tickets are skips, pauses and address changes; a few are complaints.
+- q: p05b
+  person: declan
+  question: How many days before delivery can a customer pause a subscription?
+  answer: 'We pack three delivery days a week: Tuesday, Thursday and Saturday.'
+- q: p12c
+  person: tomas
+  question: Are final sale orders refundable?
+  answer: About twenty office customers order every week.
+discovery:
+  conversation: conversations/01a28eff-b010-775f-a268-828ff166a627/larkspur-order-1.jsonl
+  questions_asked: 60
+  new_answers: 7
+  documents_read:
+  - allergens
+  - changes
+  checks:
+  - 'facts no part of the mold cites, kept in uncited_facts: [''p03b'', ''p04'', ''p05b'', ''p12c'']'
