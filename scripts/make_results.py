@@ -38,7 +38,9 @@ RUNS = [
     ("01a28eff-b010-775f-a268-828ff166a627", "larkspur-pantry", "Sat 19 Dec", "general", 43, "non_existent",
      "fixes 8-10 in; Sim Hours down from about 16:32 UTC; change build failed, 1.0.0 kept serving"),
     ("01a28f60-99cb-7655-a0e0-4600cf3c27fa", "larkspur-pantry", "Sat 19 Dec", "general", 62, "average",
-     "builder on Gemini Flash-Lite (OpenRouter credit nearly spent); live at 17:47; change 1.1.0 switched at 18:12 and reported; best Larkspur run"),
+     "builder on Gemini Flash-Lite (OpenRouter credit nearly spent); live at 17:47; change 1.1.0 switched at 18:12 and reported"),
+    ("01a28fb3-a67b-715a-80a0-9ded89115ee6", "larkspur-pantry", "Sat 19 Dec", "general", 63, "average",
+     "fixes 11-15 in; builder Haiku, planner Sonnet, examiner Gemini; live at 19:28; change gate broke a money invariant (injection), 1.1.0 not released; best Larkspur run"),
 ]
 
 

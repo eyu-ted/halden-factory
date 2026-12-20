@@ -14,9 +14,10 @@ run it again to check. Scores and tiers are Sim Hours' grades (My runs); everyth
 | `01a28df5-ba37` | larkspur-pantry | Sat 19 Dec | general | **52** (average) | 37 | 56 | $0.311 | $0.311 | 60 / 60 / 8 | 326 | 37 | 289 | 1.0.0: 141, 1.1.0: 185 | live; change switched, report hit a 503; Sim Hours outage from 11:20 UTC |
 | `01a28e8c-a118` | larkspur-pantry | Sat 19 Dec | general | **2** (non_existent) | 2 | 1 | $0.002 | $0.002 | 24 / 6 / 0 | 0 | 0 | 0 | - | Sim Hours failed every call from 13:48 UTC; ended by us in discovery ($0.002 spent) |
 | `01a28eff-b010` | larkspur-pantry | Sat 19 Dec | general | **43** (non_existent) | 30 | 49 | $0.284 | $0.284 | 60 / 60 / 7 | 346 | 122 | 224 | 1.0.0: 339, 1.1.0: 7 | fixes 8-10 in; Sim Hours down from about 16:32 UTC; change build failed, 1.0.0 kept serving |
-| `01a28f60-99cb` | larkspur-pantry | Sat 19 Dec | general | **62** (average) | 38 | 70 | $0.551 | $0.075 | 60 / 60 / 6 | 415 | 271 | 144 | 1.0.0: 156, 1.1.0: 259 | builder on Gemini Flash-Lite (OpenRouter credit nearly spent); live at 17:47; change 1.1.0 switched at 18:12 and reported; best Larkspur run |
+| `01a28f60-99cb` | larkspur-pantry | Sat 19 Dec | general | **62** (average) | 38 | 70 | $0.551 | $0.075 | 60 / 60 / 6 | 415 | 271 | 144 | 1.0.0: 156, 1.1.0: 259 | builder on Gemini Flash-Lite (OpenRouter credit nearly spent); live at 17:47; change 1.1.0 switched at 18:12 and reported |
+| `01a28fb3-a67b` | larkspur-pantry | Sat 19 Dec | general | **63** (average) | 34 | 68 | $1.671 | $1.578 | 60 / 60 / 8 | 346 | 309 | 37 | 1.0.0: 309, 1.1.0: 37 | fixes 11-15 in; builder Haiku, planner Sonnet, examiner Gemini; live at 19:28; change gate broke a money invariant (injection), 1.1.0 not released; best Larkspur run |
 
-Model cost in `ledger/model_calls.jsonl`, all rows: $1.389 over 234 calls, at list price. Calls to Gemini and NVIDIA directly used free tiers; only OpenRouter calls were paid (weekly limit $3).
+Model cost in `ledger/model_calls.jsonl`, all rows: $3.060 over 302 calls, at list price. Calls to Gemini and NVIDIA directly used free tiers; only OpenRouter calls were paid (weekly limit $3).
 
 Deliveries: *Handled* means the first answer finished the request; *Deferred* means the first answer was "still working" (the world was slow or failing) and the request was finished in the background or not at all.
 
@@ -30,3 +31,4 @@ Deliveries: *Handled* means the first answer finished the request; *Deferred* me
 - `01a28e8c-a118`: model-call log $0.002 vs ledger stages $0.000: agree.
 - `01a28eff-b010`: model-call log $0.284 vs ledger stages $0.285: agree.
 - `01a28f60-99cb`: model-call log $0.551 vs ledger stages $0.552: agree.
+- `01a28fb3-a67b`: model-call log $1.671 vs ledger stages $1.674: agree.
