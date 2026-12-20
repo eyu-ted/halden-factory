@@ -74,6 +74,8 @@ Models are chosen by role ([factory/models.py](factory/models.py)). The settings
 
 Ranked run 5 changed two roles, because the OpenRouter credit was nearly spent: **builder** Gemini 3.5 Flash Lite (Google, free tier) and **examiner** Claude Haiku 5.5 (OpenRouter), so the two stay in different families.
 
+Runs 6-8 used **builder** Claude Haiku 5.5, **examiner** Gemini 3.5 Flash-Lite and a **planner** role (`MODEL_PLANNER`, Claude Sonnet 5.5) for the build plan; run 6 also used it for the gate repairs and the change edit. Each run's figures are in [RESULTS.md](RESULTS.md).
+
 An order's `model_gateway`, when it has one, takes over every role, so Sim Hours meters the cost itself.
 
 ## Layout

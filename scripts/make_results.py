@@ -43,6 +43,8 @@ RUNS = [
      "fixes 11-15 in; builder Haiku, planner Sonnet, examiner Gemini; live at 19:28; change gate broke a money invariant (injection), 1.1.0 not released; best Larkspur run"),
     ("01a2913c-69a9-708f-befe-3321929d3ba4", "larkspur-pantry", "Sun 20 Dec", "general", 48, "non_existent",
      "fixes 16-18 in; the build read the ticket's order id at the top level (real tickets wrap it), so every ticket went to a person; change gate 16%, not released; ended by us"),
+    ("01a29177-8bc4-733c-bb43-dab1d8d0b3f9", "larkspur-pantry", "Sun 20 Dec", "general", 46, "non_existent",
+     "fix 19 in: built from known real records, gate 17 of 26; Sim Hours unreachable at 03:21, 03:52 and 04:11 UTC; no change order before we ended it"),
 ]
 
 
@@ -85,8 +87,9 @@ def main() -> None:
     for r in ledger:
         by_run_ledger[r.get("run_id")].append(r)
     by_run_calls = collections.defaultdict(list)
-    for r in calls:
-        by_run_calls[r.get("run_id")].append(r)
+    stage_run = {r.get("stage_run_id"): r.get("run_id") for r in ledger if r.get("stage_run_id")}
+    for r in calls:  # a call without a run id (run 8's order resumed after a restart) goes by its stage run
+        by_run_calls[r.get("run_id") or stage_run.get(r.get("stage_run_id"))].append(r)
 
     res = ["# Results", "",
            "Every ranked run, with the figures from the harness's own records. Written by `scripts/make_results.py`;",

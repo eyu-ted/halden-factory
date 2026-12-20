@@ -92,3 +92,11 @@ Requests served, by version (deliveries): 1.0.0: 309, 1.1.0: 37.
 
 Requests served, by version (deliveries): 1.0.0: 159, 1.1.0: 34.
 
+## `01a29177-8bc4-733c-bb43-dab1d8d0b3f9` (larkspur-pantry, Sun 20 Dec)
+
+| Stage | What it is | Outcome | Commit |
+|---|---|---|---|
+| release | first release (mark_build_complete) | ok | `6bd0540921b4` |
+
+Requests served, by version (deliveries): 1.0.0: 151.
+

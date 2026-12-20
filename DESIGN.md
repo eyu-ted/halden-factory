@@ -89,6 +89,9 @@ per stage run, and every model call without its prompt), [deliveries/](deliverie
 answered, with the version that served it), [RELEASES.md](RELEASES.md) and [RESULTS.md](RESULTS.md) (both written from
 those files by [scripts/make_results.py](scripts/make_results.py)).
 
+
+**Known records** ([known_records/](known_records/)): real answers from a client's systems, kept between orders (at most 6 varied samples per read tool; [factory/live.py](factory/live.py) `remember`). When the probe cannot read a tool (no id to start from), the next order's fixtures start from these, marked `"known": true`, instead of assumed samples (fix 19).
+
 ## A change order while live
 
 [factory/change.py](factory/change.py), `change_order` in [factory/general.py](factory/general.py): new requests

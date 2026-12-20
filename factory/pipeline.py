@@ -700,6 +700,8 @@ async def resume_unreached(factory: Factory) -> list[str]:
         if (o.get("state") == "failed" and o.get("stage") == "world" and open_run
                 and any(w in str(o.get("note") or "") for w in TRANSIENT_WORDS)):
             factory.store.set_order(o["order_id"], state="queued", stage="world", note="resumed at harness start")
+            if getattr(factory, "hub", None) is not None:  # as submit_order does: model calls carry the run id
+                factory.hub.configure(gateway=o.get("model_gateway"), run_id=o.get("run_id"))
             factory.spawn(full_pipeline(factory, o), f"pipeline:{o['order_id']}")
             out.append(o["order_id"])
     return out
