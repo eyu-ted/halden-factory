@@ -652,7 +652,60 @@ def path_for(ctx: Ctx) -> str:
     return "template" if want == "template" else "general"
 
 
+WORLD_RETRY_S = float(os.environ.get("FACTORY_WORLD_RETRY_S", "600"))
+TRANSIENT_WORDS = ("ConnectTimeout", "ConnectError", "ReadTimeout", "RemoteProtocolError", "503", "unavailable",
+                   "timed out", "internal")
+
+
+def transient(exc: BaseException) -> bool:
+    """A failure that says the world could not be reached, not that the order is wrong."""
+    import httpx
+    if isinstance(exc, httpx.TransportError) or (isinstance(exc, WorldError) and getattr(exc, "retryable", False)):
+        return True
+    return any(w in f"{type(exc).__name__}: {exc}" for w in TRANSIENT_WORDS)
+
+
 async def full_pipeline(factory: Factory, order: dict[str, Any]) -> None:
+    """One order. If the world cannot be reached before anything is built (stage world), wait and start again,
+    for up to FACTORY_WORLD_RETRY_S (fix 20: run 8's first call met a Sim Hours outage and the order failed at
+    once, with nothing built and 100 minutes of the run left)."""
+    started, wait = time.time(), 15.0
+    while True:
+        try:
+            return await _one_pipeline(factory, order)
+        except Exception as exc:
+            row = factory.store.get_order(order["order_id"]) or {}
+            if (row.get("stage") not in ("world", "queued") or not transient(exc)
+                    or time.time() + wait - started > WORLD_RETRY_S):
+                raise
+            logs.append(factory.settings.data_dir / "raw" / "errors.jsonl",
+                        {"where": "full_pipeline", "order_id": order["order_id"], "retry_in_s": wait,
+                         "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+            factory.store.set_order(order["order_id"], state="queued", stage="world",
+                                    note=f"the world could not be reached ({type(exc).__name__}); trying again")
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, 120.0)
+
+
+async def resume_unreached(factory: Factory) -> list[str]:
+    """At start: orders whose run is still open and that failed at the world stage because the world could not
+    be reached (nothing was built) run again."""
+    out = []
+    for o in factory.store.orders():
+        exp = (o.get("world") or {}).get("expires_at")
+        try:
+            open_run = exp is None or datetime.fromisoformat(str(exp).replace("Z", "+00:00")).timestamp() > time.time()
+        except ValueError:
+            open_run = False
+        if (o.get("state") == "failed" and o.get("stage") == "world" and open_run
+                and any(w in str(o.get("note") or "") for w in TRANSIENT_WORDS)):
+            factory.store.set_order(o["order_id"], state="queued", stage="world", note="resumed at harness start")
+            factory.spawn(full_pipeline(factory, o), f"pipeline:{o['order_id']}")
+            out.append(o["order_id"])
+    return out
+
+
+async def _one_pipeline(factory: Factory, order: dict[str, Any]) -> None:
     ctx = Ctx(factory, order)
     try:
         if path_for(ctx) == "general":

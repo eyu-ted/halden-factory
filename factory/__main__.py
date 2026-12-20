@@ -44,6 +44,15 @@ async def serve() -> None:
         jobs.append(run_end.watch_run_end(factory, settings.data_dir))
         print("run-end watchdog: on (when an app hears run_ended, the apps stop and the harness exits)")
     print(f"front door on http://{settings.host}:{settings.port}/mcp  (health: /health)")
+    if os.environ.get("FACTORY_PIPELINE", "probe") == "full":
+        from factory.pipeline import resume_unreached
+
+        async def resume() -> None:
+            await asyncio.sleep(2)  # the front door first
+            again = await resume_unreached(factory)
+            if again:
+                print(f"resumed orders that could not reach the world: {again}", flush=True)
+        jobs.append(resume())
     await asyncio.gather(*jobs)
 
 
