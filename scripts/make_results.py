@@ -41,6 +41,8 @@ RUNS = [
      "builder on Gemini Flash-Lite (OpenRouter credit nearly spent); live at 17:47; change 1.1.0 switched at 18:12 and reported"),
     ("01a28fb3-a67b-715a-80a0-9ded89115ee6", "larkspur-pantry", "Sat 19 Dec", "general", 63, "average",
      "fixes 11-15 in; builder Haiku, planner Sonnet, examiner Gemini; live at 19:28; change gate broke a money invariant (injection), 1.1.0 not released; best Larkspur run"),
+    ("01a2913c-69a9-708f-befe-3321929d3ba4", "larkspur-pantry", "Sun 20 Dec", "general", 48, "non_existent",
+     "fixes 16-18 in; the build read the ticket's order id at the top level (real tickets wrap it), so every ticket went to a person; change gate 16%, not released; ended by us"),
 ]
 
 
