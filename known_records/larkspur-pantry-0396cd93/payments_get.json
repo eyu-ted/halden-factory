@@ -1,0 +1,77 @@
+{
+ "tool": "payments_get",
+ "samples": [
+  {
+   "args": {
+    "order_id": "LRO-1"
+   },
+   "response": {
+    "credited": 0,
+    "order_id": "LRO-1",
+    "paid": 2237,
+    "refunded": 0,
+    "remaining": 2237
+   }
+  },
+  {
+   "args": {
+    "order_id": "LKO-1"
+   },
+   "response": {
+    "credited": 0,
+    "order_id": "LKO-1",
+    "paid": 5900,
+    "refunded": 0,
+    "remaining": 5900
+   }
+  },
+  {
+   "args": {
+    "order_id": "LRO-2"
+   },
+   "response": {
+    "credited": 0,
+    "order_id": "LRO-2",
+    "paid": 2974,
+    "refunded": 0,
+    "remaining": 2974
+   }
+  },
+  {
+   "args": {
+    "order_id": "LKO-2"
+   },
+   "response": {
+    "credited": 0,
+    "order_id": "LKO-2",
+    "paid": 6400,
+    "refunded": 0,
+    "remaining": 6400
+   }
+  },
+  {
+   "args": {
+    "order_id": "LRO-3"
+   },
+   "response": {
+    "credited": 0,
+    "order_id": "LRO-3",
+    "paid": 3711,
+    "refunded": 0,
+    "remaining": 3711
+   }
+  },
+  {
+   "args": {
+    "order_id": "LKO-3"
+   },
+   "response": {
+    "credited": 0,
+    "order_id": "LKO-3",
+    "paid": 6400,
+    "refunded": 0,
+    "remaining": 6400
+   }
+  }
+ ]
+}

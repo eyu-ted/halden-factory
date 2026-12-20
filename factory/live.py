@@ -15,6 +15,7 @@ the fixtures did not. The change build then fixes the facts as well as the rules
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -138,3 +139,105 @@ def live_note(fixtures_dir: Path, report: dict[str, Any], limit: int = 1800) -> 
                  "(for example an amount for one item comes from that item's line, not the total). Add a gather "
                  "test on one real record above (FakeWorld.from_repo(ROOT) and world.answer(tool, value)).")
     return "\n".join(parts)
+
+
+# -- known records: what a client's systems answered in earlier orders (fix 19) ---------------------------------
+# Why (run 7, Sun 20 Dec, score 48, outcome correctness 2 of 40): the third build in a row written against guessed
+# shapes guessed a new thing wrong (the ticket's order id sits inside a "ticket" record), so the app found no order id
+# and handed every ticket to a person. The factory had read thousands of real answers from this client's systems in
+# runs 5-7. A factory that serves a client again keeps what its systems answered (known_records/<product>/, in the
+# repo, so the records are evidence) and builds the next order against those real shapes. Real probe samples still
+# win; known records fill only the read tools the probe could not sample, and they are never "assumed".
+
+KNOWN_PER_TOOL = 6
+
+
+def remember(logs_dir: Path, known_dir: Path, read_tools: set[str] | None = None) -> dict[str, int]:
+    """Keep the live app's real read answers (varied shapes first) in known_dir/<tool>.json; returns counts."""
+    found = live_reads(Path(logs_dir), read_tools or _all_tools(Path(logs_dir)), per_tool=200)
+    out: dict[str, int] = {}
+    Path(known_dir).mkdir(parents=True, exist_ok=True)
+    for tool, samples in found.items():
+        f = Path(known_dir) / f"{tool}.json"
+        try:
+            old = json.loads(f.read_text(encoding="utf-8")).get("samples", []) if f.exists() else []
+        except (OSError, ValueError):
+            old = []
+        keep = _varied(old + samples, KNOWN_PER_TOOL)
+        f.write_text(json.dumps({"tool": tool, "samples": keep}, indent=1, ensure_ascii=False, default=str),
+                     encoding="utf-8")
+        out[tool] = len(keep)
+    return out
+
+
+def _all_tools(logs_dir: Path) -> set[str]:
+    tools: set[str] = set()
+    for f in logs_dir.glob("*/world_calls.jsonl") if logs_dir.is_dir() else []:
+        for line in f.read_text(encoding="utf-8").splitlines():
+            try:
+                t = json.loads(line).get("tool")
+            except ValueError:
+                continue
+            if isinstance(t, str) and re.search(r"_(get|search|list|read|find)", t):
+                tools.add(t)
+    return tools
+
+
+def _varied(samples: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
+    """Up to n samples with distinct args, one per distinct shape first (the messy variants matter most)."""
+    by_args: dict[str, dict[str, Any]] = {}
+    for s in samples:
+        by_args.setdefault(json.dumps(s.get("args"), sort_keys=True, default=str), s)
+    uniq = list(by_args.values())
+    seen_shapes: set[frozenset[str]] = set()
+    first, rest = [], []
+    for s in uniq:
+        sig = frozenset(key_paths(s.get("response")))
+        (rest if sig in seen_shapes else first).append(s)
+        seen_shapes.add(sig)
+    return (first + rest)[:n]
+
+
+def seed_fixtures(fixtures_dir: Path, known_dir: Path) -> dict[str, int]:
+    """Read tools with no real probe sample get the known real answers (marked "known": true, not assumed)."""
+    out: dict[str, int] = {}
+    if not Path(fixtures_dir).is_dir() or not Path(known_dir).is_dir():
+        return out
+    from factory.probe import merge, shape
+    for p in sorted(Path(fixtures_dir).glob("*.json")):
+        if p.name == "tools.json":
+            continue
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(d, dict) or d.get("kind", "read") != "read" or not d.get("tool"):
+            continue
+        real = [s for s in d.get("samples") or [] if "response" in s and not s.get("unknown_id")
+                and not s.get("assumed")]
+        k = Path(known_dir) / f"{d['tool']}.json"
+        if real or not k.exists():
+            continue
+        try:
+            known = json.loads(k.read_text(encoding="utf-8")).get("samples", [])
+        except (OSError, ValueError):
+            continue
+        if not known:
+            continue
+        known = sorted(known, key=lambda s: -len(key_paths(s.get("response"))))  # the fullest record first
+        d["samples"] = [{"args": s["args"], "response": s["response"], "known": True} for s in known] + \
+                       [s for s in d.get("samples") or [] if "response" not in s]
+        for s in known:
+            d["shape"] = merge(d.get("shape"), shape(s["response"]))
+        d["known"] = True
+        p.write_text(json.dumps(d, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+        out[d["tool"]] = len(known)
+    if out:
+        try:
+            with (Path(fixtures_dir) / "PROBE.md").open("a", encoding="utf-8") as fh:
+                fh.write("\n## Known records (real answers from this client's systems in earlier orders)\n\n"
+                         + "\n".join(f"- {t}: {n} real sample(s), marked `\"known\": true`" for t, n in out.items())
+                         + "\n")
+        except OSError:
+            pass
+    return out

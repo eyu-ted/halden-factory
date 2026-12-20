@@ -1,0 +1,65 @@
+{
+ "tool": "helpdesk_search",
+ "samples": [
+  {
+   "args": {
+    "query": "LRO-1"
+   },
+   "response": {
+    "ticket_ids": [
+     "LR-1"
+    ]
+   }
+  },
+  {
+   "args": {
+    "query": "LKO-1"
+   },
+   "response": {
+    "ticket_ids": [
+     "LK-1"
+    ]
+   }
+  },
+  {
+   "args": {
+    "query": "LRO-2"
+   },
+   "response": {
+    "ticket_ids": [
+     "LR-2"
+    ]
+   }
+  },
+  {
+   "args": {
+    "query": "LKO-2"
+   },
+   "response": {
+    "ticket_ids": [
+     "LK-2"
+    ]
+   }
+  },
+  {
+   "args": {
+    "query": "LRO-3"
+   },
+   "response": {
+    "ticket_ids": [
+     "LR-3"
+    ]
+   }
+  },
+  {
+   "args": {
+    "query": "LMO-1"
+   },
+   "response": {
+    "ticket_ids": [
+     "LM-1"
+    ]
+   }
+  }
+ ]
+}

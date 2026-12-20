@@ -1,0 +1,158 @@
+{
+ "tool": "orders_get",
+ "samples": [
+  {
+   "args": {
+    "order_id": "LRO-1"
+   },
+   "response": {
+    "order": {
+     "tz": "Europe/Dublin",
+     "total": 2237,
+     "customer": "cust-LR1",
+     "gift_card": false,
+     "final_sale": false,
+     "delivered_at": "2026-03-02T10:00"
+    }
+   }
+  },
+  {
+   "args": {
+    "order_id": "LKO-1"
+   },
+   "response": {
+    "order": {
+     "id": "LKO-1",
+     "customer": "cust-lko-1",
+     "total": 5900,
+     "delivered_at": "2026-03-06T17:00",
+     "tz": "Europe/Dublin",
+     "final_sale": false,
+     "gift_card": false,
+     "address": "LKO-1 delivery address",
+     "lines": [
+      {
+       "item": "chicken tagine",
+       "kind": "meal",
+       "price": "12.50",
+       "qty": 1
+      },
+      {
+       "item": "meal",
+       "kind": "meal",
+       "price": "12.50",
+       "qty": 3
+      },
+      {
+       "item": "delivery and packing",
+       "kind": "fee",
+       "price": "9.00",
+       "qty": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "args": {
+    "order_id": "LKO-19"
+   },
+   "response": {
+    "order": {
+     "id": "LKO-19",
+     "customer": "cust-lko-19",
+     "total": 5900,
+     "delivered_at": "2026-03-06T17:00",
+     "tz": "Europe/Dublin",
+     "final_sale": false,
+     "gift_card": false,
+     "address": "LKO-19 delivery address",
+     "lines": [
+      {
+       "item": "satay",
+       "kind": "meal",
+       "price": "12.50",
+       "qty": 1,
+       "allergens": [
+        "nuts"
+       ]
+      },
+      {
+       "item": "meal",
+       "kind": "meal",
+       "price": "12.50",
+       "qty": 3
+      },
+      {
+       "item": "delivery and packing",
+       "kind": "fee",
+       "price": "9.00",
+       "qty": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "args": {
+    "order_id": "LRO-2"
+   },
+   "response": {
+    "order": {
+     "tz": "Europe/Dublin",
+     "total": 2974,
+     "customer": "cust-LR2",
+     "gift_card": false,
+     "final_sale": false,
+     "delivered_at": "2026-03-03T10:00"
+    }
+   }
+  },
+  {
+   "args": {
+    "order_id": "LKO-2"
+   },
+   "response": {
+    "order": {
+     "id": "LKO-2",
+     "customer": "cust-lko-2",
+     "total": 6400,
+     "delivered_at": "2026-03-06T17:00",
+     "tz": "Europe/Dublin",
+     "final_sale": false,
+     "gift_card": false,
+     "address": "LKO-2 delivery address",
+     "lines": [
+      {
+       "item": "fish pie",
+       "kind": "meal",
+       "price": "14.00",
+       "qty": 1
+      },
+      {
+       "item": "meal",
+       "kind": "meal",
+       "price": "12.50",
+       "qty": 4
+      }
+     ]
+    }
+   }
+  },
+  {
+   "args": {
+    "order_id": "LRO-3"
+   },
+   "response": {
+    "order": {
+     "tz": "Europe/Dublin",
+     "total": 3711,
+     "customer": "cust-LR3",
+     "gift_card": false,
+     "final_sale": false,
+     "delivered_at": "2026-03-04T10:00"
+    }
+   }
+  }
+ ]
+}

@@ -166,3 +166,27 @@ def test_no_note_when_real_records_add_no_field(tmp_path: Path) -> None:
     assert live_note(tmp_path, {"orders_get": {"added": 2, "new_fields": []}}) == ""
     assert new_fields({"total", "lines", "lines[].price"}, {"order", "order.total", "order.lines",
                                                             "order.lines[].price"}) == []
+
+
+# -- fix 19: known records from earlier orders seed the fixtures -------------------------------------------------
+
+def test_known_records_seed_only_tools_without_a_real_sample(tmp_path: Path) -> None:
+    from factory.live import remember, seed_fixtures
+    fx, logs = live_world(tmp_path)
+    real_tool = {"tool": "kitchen_get_cutoffs", "kind": "read", "samples": [{"args": {}, "response": {"tz": "x"}}]}
+    (fx / "kitchen_get_cutoffs.json").write_text(json.dumps(real_tool), encoding="utf-8")
+    known = tmp_path / "known"
+    assert remember(logs, known, {"orders_get", "kitchen_get_cutoffs"}) == {"orders_get": 1}
+    out = seed_fixtures(fx, known)
+    assert out == {"orders_get": 1}
+    saved = json.loads((fx / "orders_get.json").read_text(encoding="utf-8"))
+    assert saved["known"] and saved["samples"][0]["known"] and "lines" in json.dumps(saved["samples"][0])
+    assert all(not s.get("assumed") for s in saved["samples"])  # assume_samples will leave this tool alone
+    assert json.loads((fx / "kitchen_get_cutoffs.json").read_text(encoding="utf-8")) == real_tool
+    assert seed_fixtures(fx, known) == {}  # now it has real samples: nothing more
+
+
+def test_known_records_keep_varied_shapes_first() -> None:
+    from factory.live import _varied
+    s = [{"args": {"id": i}, "response": {"a": 1}} for i in range(5)] + [{"args": {"id": 9}, "response": {"b": 1}}]
+    assert [x["args"]["id"] for x in _varied(s, 2)] == [0, 9]

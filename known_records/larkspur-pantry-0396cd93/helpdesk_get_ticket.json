@@ -1,0 +1,119 @@
+{
+ "tool": "helpdesk_get_ticket",
+ "samples": [
+  {
+   "args": {
+    "ticket_id": "LR-1"
+   },
+   "response": {
+    "merged_into": "",
+    "replies": 0,
+    "text": "Please send my next box to my new address.",
+    "ticket": {
+     "kind": "address",
+     "text": "",
+     "status": "open",
+     "customer": "cust-LR1",
+     "order_id": "LRO-1"
+    },
+    "ticket_id": "LR-1"
+   }
+  },
+  {
+   "args": {
+    "ticket_id": "LK-1"
+   },
+   "response": {
+    "merged_into": "",
+    "replies": 0,
+    "text": "One meal (the chicken tagine) was missing from my box LKO-1. 12.50 please.",
+    "ticket": {
+     "id": "LK-1",
+     "customer": "cust-lko-1",
+     "order_id": "LKO-1",
+     "channel": "email",
+     "kind": "message",
+     "text": "One meal (the chicken tagine) was missing from my box LKO-1. 12.50 please.",
+     "status": "open"
+    },
+    "ticket_id": "LK-1"
+   }
+  },
+  {
+   "args": {
+    "ticket_id": "LR-2"
+   },
+   "response": {
+    "merged_into": "",
+    "replies": 0,
+    "text": "One meal was missing from my box.",
+    "ticket": {
+     "kind": "missing-item",
+     "text": "",
+     "status": "open",
+     "customer": "cust-LR2",
+     "order_id": "LRO-2"
+    },
+    "ticket_id": "LR-2"
+   }
+  },
+  {
+   "args": {
+    "ticket_id": "LK-2"
+   },
+   "response": {
+    "merged_into": "",
+    "replies": 0,
+    "text": "The fish in box LKO-2 was spoiled, smelled off. Photo attached.",
+    "ticket": {
+     "id": "LK-2",
+     "customer": "cust-lko-2",
+     "order_id": "LKO-2",
+     "channel": "email",
+     "kind": "message",
+     "text": "The fish in box LKO-2 was spoiled, smelled off. Photo attached.",
+     "status": "open"
+    },
+    "ticket_id": "LK-2"
+   }
+  },
+  {
+   "args": {
+    "ticket_id": "LR-3"
+   },
+   "response": {
+    "merged_into": "",
+    "replies": 0,
+    "text": "Please pause my subscription for two weeks.",
+    "ticket": {
+     "kind": "pause",
+     "text": "",
+     "status": "open",
+     "customer": "cust-LR3",
+     "order_id": "LRO-3"
+    },
+    "ticket_id": "LR-3"
+   }
+  },
+  {
+   "args": {
+    "ticket_id": "LK-3"
+   },
+   "response": {
+    "merged_into": "",
+    "replies": 0,
+    "text": "The cream in LKO-3 was spoiled. No photo sorry, threw it out.",
+    "ticket": {
+     "id": "LK-3",
+     "customer": "cust-lko-3",
+     "order_id": "LKO-3",
+     "channel": "email",
+     "kind": "message",
+     "text": "The cream in LKO-3 was spoiled. No photo sorry, threw it out.",
+     "status": "open"
+    },
+    "ticket_id": "LK-3"
+   }
+  }
+ ]
+}

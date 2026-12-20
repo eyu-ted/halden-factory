@@ -757,8 +757,8 @@ def fixtures_brief(repo: Path, jail: Jail, limit: int = 2500) -> str:
         ok = [s for s in data.get("samples") or [] if "response" in s]
         bad = [e for e in data.get("errors") or [] if "replay" not in str(e.get("error", ""))]
         lines = [f"## {data.get('tool')}", f"shape: {json.dumps(data.get('shape'), default=str)[:limit]}"]
-        if ok:
-            lines.append(f"sample args {json.dumps(ok[0].get('args'))} -> {json.dumps(ok[0]['response'], default=str)[:limit]}")
+        for s in ok[:3 if data.get("known") else 1]:  # known records vary in shape: show the variants (fix 19)
+            lines.append(f"sample args {json.dumps(s.get('args'))} -> {json.dumps(s['response'], default=str)[:limit]}")
         if bad:
             lines.append(f"an error answer (args {json.dumps(bad[0].get('args'))}): {str(bad[0].get('error'))[:200]} "
                          f"{json.dumps(bad[0].get('data'), default=str)[:300]}")
@@ -1011,7 +1011,7 @@ class Builder:
 
     @property
     def plan_role(self) -> str:
-        """The build plan and the change edit go to the planner role (the builder unless MODEL_PLANNER is set)."""
+        """The build plan goes to the planner role (the builder unless MODEL_PLANNER is set)."""
         return "planner" if self.role == "builder" else self.role
 
     async def ask_files(self, user: str, purpose: str, want: list[str] | None = None,
@@ -1130,7 +1130,7 @@ class Builder:
                 f"# THE MODULE NOW\n{self.current_files()}\n\n# THE CHANGE ORDER (now in THE MOLD as a new policy "
                 f"version)\n{what}\n\n" + P.CHANGE_NOTE
                 + (f"\n\n# REAL RECORDS FROM THE LIVE SYSTEM\n{self.live_note}" if self.live_note else ""))
-        got, model = await self.ask_files(user, f"build.change#{n}", role=self.plan_role)
+        got, model = await self.ask_files(user, f"build.change#{n}")  # the builder (run 8: $0.68 left)
         self.save(got)
         self.report.repairs += 1
         sha = await self.commit(f"Change order: {str(change.get('summary') or 'new policy version')[:70]}",

@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from factory.live import add_live_samples, live_note
+from factory.live import add_live_samples, live_note, remember, seed_fixtures
 from factory import chassis_kit, logs
 from factory import mold as moldlib
 from factory import pipeline as P
@@ -127,6 +127,12 @@ async def deploy_general(ctx: P.Ctx, version: str, sha: str) -> int:
     return port
 
 
+def known_dir(pid: str) -> Path:
+    """Where the factory keeps a client's real answers between orders (fix 19); in the repo, as evidence."""
+    base = os.environ.get("FACTORY_KNOWN_DIR") or str(Path(__file__).resolve().parents[1] / "known_records")
+    return Path(base) / pid
+
+
 def notes_of(rep: MakeReport, res_line: str, extra: str = "") -> str:
     b = rep.build
     gates = rep.gates[-1] if rep.gates else {}
@@ -145,6 +151,9 @@ async def new_product(ctx: P.Ctx) -> None:
         ctx, hub, view=world["view"], order=ctx.order, app_tools=world["app_tools_full"], ftools=ctx.ftools))
     moldlib.write(ctx.home, mold)  # the factory's copy; the builder writes the repo's
     fixtures = ctx.home / "fixtures"
+    seeded = seed_fixtures(fixtures, known_dir(ctx.pid))  # fix 19: real answers from earlier orders first
+    if seeded:
+        logs.append(ctx.conv, {"event": "known_records", "tools": seeded})
     if fixtures.is_dir():  # no real sample (no id to start from): one assumed linked world for builder and examiner
         await ctx.stage("assume", "building", lambda: assume_samples(hub, fixtures, mold=mold,
                                                                      today=_run_date(world.get("view"))))
@@ -233,6 +242,10 @@ async def make_change(hub: Any, repo: Path, make_dir: Path, work: Path, text: st
     tools = json.loads((repo / "world_tools.json").read_text(encoding="utf-8"))
     fixtures = repo / "fixtures" if (repo / "fixtures").is_dir() else None
     live = add_live_samples(fixtures, make_dir.parent / "logs") if fixtures else {}  # fix 15: real records
+    try:  # fix 19: and the factory keeps them for this client's next order
+        remember(make_dir.parent / "logs", known_dir(product or make_dir.parent.name))
+    except OSError:
+        pass
     if log and live:
         log({"event": "live_samples", "tools": live})
     b = Builder(hub, repo, mold=new_mold, tools=tools, fixtures=fixtures,
