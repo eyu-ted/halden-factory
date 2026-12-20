@@ -158,6 +158,17 @@ async def make_product(hub: Any, *, repo: Path, work: Path, mold: dict[str, Any]
                                                           reader=reader, env=env, tag=tag),
                                 extra_usage=lambda: reader_usage(calls_log))
 
+    by_id = {c["id"]: c for c in cases}
+
+    async def judge(res: GateResult, label: str) -> list[dict[str, Any]]:
+        """The referee on every failing case; returns the ones it finds wrong (case_wrong)."""
+        results = {r["id"]: r for r in res.results}
+        verdicts = await stages.run(label, "halden-factory referee", lambda: asyncio.gather(
+            *(referee(hub, mold, by_id[cid], results[cid], facts["base"]) for cid in res.failed if cid in by_id),
+            return_exceptions=True))
+        rep.problems += [f"referee: {type(v).__name__}: {str(v)[:200]}" for v in verdicts if isinstance(v, Exception)]
+        return [v for v in verdicts if isinstance(v, dict) and v.get("verdict") == "case_wrong"]
+
     for n in range(1, max_repairs + 2):
         res = await one_gate(f"gate{n}")
         rep.gates.append(gate_summary(f"gate{n}", res))
@@ -167,6 +178,14 @@ async def make_product(hub: Any, *, repo: Path, work: Path, mold: dict[str, Any]
             rep.problems.append(f"set aside {len(broken)} case(s) that could not be set up: {sorted(broken)[:8]}")
             res = await one_gate(f"gate{n}c")
             rep.gates.append(gate_summary(f"gate{n}c", res))
+        if n == 1 and not res.passed and res.failed and res.chassis_ok:
+            # Referee FIRST (run 6): a "skip" case whose ticket still asked for a missing meal sent its hints to
+            # the builder, and the repair made 4 more cases fail. Wrong cases go aside before any repair.
+            wrong = await judge(res, "referee#first")
+            if wrong:
+                aside += wrong
+                res = await one_gate("gate1r")
+                rep.gates.append(gate_summary("gate1r", res))
         if res.passed or n > max_repairs or not res.hints:
             break
         try:
@@ -175,13 +194,7 @@ async def make_product(hub: Any, *, repo: Path, work: Path, mold: dict[str, Any]
             rep.problems.append(f"gate repair {n} gave nothing usable ({str(exc)[:200]}); repairs stop here")
             break
     if not res.passed and res.failed and res.chassis_ok:
-        by_id = {c["id"]: c for c in cases}
-        results = {r["id"]: r for r in res.results}
-        verdicts = await stages.run("referee", "halden-factory referee", lambda: asyncio.gather(
-            *(referee(hub, mold, by_id[cid], results[cid], facts["base"]) for cid in res.failed if cid in by_id),
-            return_exceptions=True))
-        new = [v for v in verdicts if isinstance(v, dict) and v.get("verdict") == "case_wrong"]
-        rep.problems += [f"referee: {type(v).__name__}: {str(v)[:200]}" for v in verdicts if isinstance(v, Exception)]
+        new = await judge(res, "referee")
         if new:
             aside += new
             res = await one_gate("gatefinal")

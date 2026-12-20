@@ -34,7 +34,7 @@ key, so a second request gets the same plan and nothing is paid twice.
 Amounts per item: when a rule pays or credits the price of ONE item, meal, line or part ("at the meal's price",
 "the item's cost"), the facts must hold the record's lines (each with its id, name, kind, price and quantity: a
 list type), choices_of must offer those lines, and an "ids" reading field picks which line(s) the customer means.
-The amount is that line's price times the count affected, never the record's total (run 5 refunded whole orders:
+The amount is that line's price times the count the customer says is affected (a reading field; never the line's whole quantity), never the record's total unless the whole order never came (run 5 refunded whole orders:
 the plan had no lines). When a record has no lines, the rule cannot price one item: say in notes what the rules
 or defaults do then (ask, or pass to a person), and never fall back to the total.
 """
@@ -90,6 +90,7 @@ would get, to the cent, worked out by the same rules and numbers as the payment 
 included), so the customer can choose. Such an offer moves no money yet and ends in the WAITING status (the \
 customer's answer comes later), never a solved or closed one. Test the amount in the reply text and the status.
 13. An amount for one item, meal, line or part is that line's price (times the count affected) from the record's lines, found through the reading's ids field over choices_of; never the order's total or the amount paid unless the rule says the whole order. Parse lines tolerantly (lines/items/meals; price/unit_price/amount; name/item/title; qty/quantity, default 1; a price may be a string such as "12.50" or integer cents per the descriptions). With no lines, or no line the customer's words match, do not guess the amount: ask which item (reply, waiting status) or pass to a person where the rules say so. Test an order of several lines where the total differs from the line paid.
+The count affected is what the customer says ("two lunches", "2 x 9.50" = 2), never the line's whole quantity: make it a reading field (an enum of small counts, default 1) and cap it at the line's qty (run 6 refunded 16 lunches for 2 missing). When the customer says the WHOLE order or box never came, the amount is everything paid that is still refundable (fees included), through the same approval limit as any refund. Test both.
 """
 
 GATE_REPAIR_NOTE = """The client's hidden checks ran your module end to end against a world built from the real \

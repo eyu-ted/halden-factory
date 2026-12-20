@@ -1011,7 +1011,7 @@ class Builder:
 
     @property
     def plan_role(self) -> str:
-        """The build plan and the gate repairs go to the planner role (the builder unless MODEL_PLANNER is set)."""
+        """The build plan and the change edit go to the planner role (the builder unless MODEL_PLANNER is set)."""
         return "planner" if self.role == "builder" else self.role
 
     async def ask_files(self, user: str, purpose: str, want: list[str] | None = None,
@@ -1097,7 +1097,8 @@ class Builder:
         user = (self.context() + f"\n# BUILD PLAN\n{json.dumps(self.plan, indent=1)[:8000]}\n\n"
                 f"# THE MODULE NOW\n{self.current_files()}\n\n# WHAT THE HIDDEN CHECKS FOUND\n"
                 + "\n".join(f"- {h}" for h in hints[:25]) + "\n\n" + P.GATE_REPAIR_NOTE)
-        got, model = await self.ask_files(user, f"build.repair#gate-{n}", role=self.plan_role)
+        got, model = await self.ask_files(user, f"build.repair#gate-{n}")  # the builder: run 6's three Sonnet
+        # repairs cost $0.68 and moved the gate from 41 to 35 failing; the referee now clears wrong cases first
         self.save(got)
         self.report.repairs += 1
         rules = sorted({r for h in hints for r in re.findall(r"\b[A-Z]{1,3}\d{1,3}\b", h.split(":")[0])})

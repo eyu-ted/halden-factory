@@ -16,7 +16,7 @@ Routing is by ROLE, not by model name, so the same code works whatever models a 
   strong    planning, discovery, the mold, the build plan
   cheap     bulk work, the app's message reader
   builder   the coding agent (strong unless MODEL_BUILDER says otherwise)
-  planner   the builder's few deciding calls: the build plan and the repairs from the gate's hints (the builder
+  planner   the builder's few deciding calls: the build plan and the change order's edit (the builder
             unless MODEL_PLANNER names a stronger model; a handful of calls, so a dearer model costs little)
   examiner  the hidden checks: the strongest model of a DIFFERENT family from the builder's
   reader    reading customer messages at run time (cheap)
